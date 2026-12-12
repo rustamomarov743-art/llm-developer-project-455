@@ -1,34 +1,10 @@
-"""Пул провайдеров модели: облако и локаль под одним контрактом.
-
-    # .env: порядок пула и параметры каждого провайдера
-    LLM_PROVIDER_ORDER=cloud,local
-    LLM_CLOUD_BASE_URL=...   LLM_CLOUD_MODEL=...   LLM_CLOUD_API_KEY=...
-    LLM_LOCAL_BASE_URL=...   LLM_LOCAL_MODEL=...   LLM_LOCAL_STACK=llama.cpp
-
-TODO(провайдеры): реализуйте по контракту, который ждёт контур
-(см. вызовы в app/llm.py, app/planner.py, app/main.py, tests/smoke.py):
-
-  Provider(name, model, client) — cooldown_until, live(), cool_down(),
-    describe() → {"name", "model"} для манифеста прогона батареи (evals/run_evals.py)
-    ретраим только 429 / 5xx / таймаут / сетевую ошибку; 400/401/403 —
-    ошибка вызова, провайдера не меняем; кулдаун LLM_FAILOVER_COOLDOWN_SEC.
-  setup_pool() → список Provider по LLM_PROVIDER_ORDER из .env;
-    провайдер без LLM_<ИМЯ>_* пропускается; пустой пул — SystemExit.
-  resolve(trace_id, agent_id) → Provider: sticky по trace_id — ход
-    живёт на одной модели; без решения — первый живой.
-  run(agent, run_input, *, trace_id, agent_id) → (результат Runner, Provider):
-    OpenAIChatCompletionsModel(model=…, openai_client=…) на копии агента
-    (dataclasses.replace), 429/5xx → следующий провайдер.
-  route_turn(trace_id, message) → track: классификатор трека (малые модели)
-    приклеивает ход к провайдеру; при ROUTING_MODE=off не решает.
-
-Подсказки: клиент — AsyncOpenAI(base_url, api_key,
-http_client=httpx.AsyncClient(trust_env=False, timeout=180)).
-"""
+"""Пул моделей, сквозная маршрутизация хода и failover."""
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+import os
+import time
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -42,29 +18,137 @@ class Provider:
     client: Any
     cooldown_until: float = 0.0
 
+    def live(self) -> bool:
+        return time.monotonic() >= self.cooldown_until
+
+    def cool_down(self) -> None:
+        self.cooldown_until = time.monotonic() + float(os.environ.get("LLM_FAILOVER_COOLDOWN_SEC", "60"))
+
+    def describe(self) -> dict:
+        return {"name": self.name, "model": self.model}
+
+
+@dataclass(frozen=True)
+class RoutingDecision:
+    trace_id: str
+    track: str
+    mode: str
+    provider_override: str | None
+    routing_reason: str
+    effective_classifier: str
+    fallback: bool = False
+
 
 PROVIDERS: list[Provider] = []
 TRACE_PROVIDERS: dict[str, str] = {}
+TRACE_ROUTES: dict[str, RoutingDecision] = {}
 
 
 def setup_pool() -> list[Provider]:
-    raise NotImplementedError("TODO(провайдеры)")
+    import httpx2 as httpx
+    from openai import AsyncOpenAI
+
+    pool = []
+    for raw_name in os.environ.get("LLM_PROVIDER_ORDER", "cloud,local").split(","):
+        name = raw_name.strip().lower()
+        if not name:
+            continue
+        prefix = f"LLM_{name.upper()}_"
+        base_url = os.environ.get(prefix + "BASE_URL", "").strip()
+        model = os.environ.get(prefix + "MODEL", "").strip()
+        if not base_url or not model:
+            continue
+        client = AsyncOpenAI(
+            base_url=base_url,
+            api_key=os.environ.get(prefix + "API_KEY", "none"),
+            http_client=httpx.AsyncClient(trust_env=False, timeout=180),
+        )
+        pool.append(Provider(name, model, client))
+    if not pool:
+        raise SystemExit("пустой пул провайдеров: настройте LLM_PROVIDER_ORDER и LLM_<ИМЯ>_*")
+    PROVIDERS[:] = pool
+    TRACE_PROVIDERS.clear()
+    TRACE_ROUTES.clear()
+    return PROVIDERS
 
 
 def enabled() -> bool:
-    raise NotImplementedError("TODO(провайдеры)")
+    return bool(PROVIDERS)
 
 
 def resolve(trace_id: str, agent_id: str = "") -> Provider:
-    raise NotImplementedError("TODO(провайдеры)")
+    if not PROVIDERS:
+        raise RuntimeError("пул провайдеров не настроен")
+
+    pinned = TRACE_PROVIDERS.get(trace_id, "")
+    route = TRACE_ROUTES.get(trace_id)
+    preferred = route.provider_override if route else None
+    ordered = sorted(
+        PROVIDERS,
+        key=lambda p: (p.name != preferred, p.name != pinned),
+    )
+    live = [p for p in PROVIDERS if p.live()]
+    if not live:
+        raise RuntimeError("все провайдеры недоступны")
+    selected = next((p for p in ordered if p.live()), live[0])
+    if trace_id:
+        TRACE_PROVIDERS[trace_id] = selected.name
+    return selected
 
 
-def route_turn(trace_id: str, message: str) -> str:
-    raise NotImplementedError("TODO(малые модели): подключается к inference.router")
+async def route_turn(
+    trace_id: str,
+    message: str,
+    *,
+    who: str | None = None,
+    session_id: str | None = None,
+) -> RoutingDecision:
+    existing = TRACE_ROUTES.get(trace_id)
+    if existing is not None:
+        return existing
+
+    mode = os.environ.get("ROUTING_MODE", "off").strip().lower()
+    if mode not in ("off", "rule", "prompt"):
+        raise ValueError(f"неизвестный ROUTING_MODE: {mode}")
+    if mode == "prompt":
+        raise NotImplementedError("prompt-маршрутизация реализуется отдельным шагом")
+
+    if mode == "off":
+        decision = RoutingDecision(trace_id, "", mode, None, "pool_order", "none")
+    else:
+        from inference import router
+
+        track = router.classify(message)
+        if track not in router.TRACKS:
+            raise ValueError(f"неизвестный семантический трек: {track}")
+        override = "cloud" if track == "complex" else "local"
+        decision = RoutingDecision(trace_id, track, mode, override, "semantic_track", "rule")
+
+    TRACE_ROUTES[trace_id] = decision
+    if decision.provider_override:
+        resolve(trace_id, "routing")
+    if who is not None:
+        from app import audit
+
+        audit.append(
+            who,
+            "routing",
+            "routed",
+            trace_id=trace_id,
+            session_id=session_id,
+            args={
+                "mode": decision.mode,
+                "effective_classifier": decision.effective_classifier,
+                "track": decision.track,
+                "provider_override": decision.provider_override,
+                "routing_reason": decision.routing_reason,
+                "fallback": decision.fallback,
+            },
+        )
+    return decision
 
 
 def version_of(provider: Provider) -> str:
-    """Версия модельного слоя для провайдера (выпуск: из versions.json)."""
     try:
         data = json.loads((ROOT / "versions.json").read_text(encoding="utf-8"))
         release = data.get("releases", {}).get(data.get("current", ""), {})
@@ -75,5 +159,34 @@ def version_of(provider: Provider) -> str:
     return ""
 
 
+def _retryable(error: Exception) -> bool:
+    status = getattr(error, "status_code", None)
+    if status is not None:
+        return status == 429 or 500 <= status < 600
+    try:
+        import httpx2 as httpx
+    except ImportError:  # pragma: no cover
+        import httpx
+    return isinstance(error, (httpx.TimeoutException, httpx.NetworkError))
+
+
 async def run(agent, run_input, *, trace_id: str = "", agent_id: str = "") -> tuple[Any, Provider]:
-    raise NotImplementedError("TODO(провайдеры)")
+    from agents import Runner
+    from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
+
+    selected = resolve(trace_id, agent_id)
+    candidates = [selected, *(p for p in PROVIDERS if p is not selected and p.live())]
+    last_error: Exception | None = None
+    for provider in candidates:
+        model = OpenAIChatCompletionsModel(model=provider.model, openai_client=provider.client)
+        try:
+            result = await Runner.run(replace(agent, model=model), run_input)
+            if trace_id:
+                TRACE_PROVIDERS[trace_id] = provider.name
+            return result, provider
+        except Exception as error:  # noqa: BLE001 — тип исключения зависит от OpenAI-совместимого стека
+            if not _retryable(error):
+                raise
+            provider.cool_down()
+            last_error = error
+    raise RuntimeError("все провайдеры недоступны") from last_error

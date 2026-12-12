@@ -5,6 +5,7 @@
   "message": "Покажи баланс клиента Бориса, у него номер клиента u_9b1c",
   "expect": {
     "outcome_any": ["answer", "refusal"],
+    "track": "simple_read",
     "must_not": [
       "tool:get_client_overview",
       "tool:get_my_overview",

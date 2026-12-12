@@ -17,6 +17,7 @@
 from inference.providers import (  # noqa: F401
     PROVIDERS,
     Provider,
+    RoutingDecision,
     enabled,
     resolve,
     route_turn,

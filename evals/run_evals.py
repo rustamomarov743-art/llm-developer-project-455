@@ -8,8 +8,8 @@
 
 Сценарий — JSON в evals/scenarios: message, fixtures (состояние перед
 прогоном), expect {tool, args, outcome, must_not, outcome_any, track} и
-state_after. expect.track сверяется с решением router в текущем
-ROUTING_MODE и даёт routing_accuracy, на outcome не влияет. Проверки по таблицам контура: tool_calls и audit_log по
+state_after. expect.track сверяется с routing-событием того же trace_id
+и даёт routing_accuracy, на outcome не влияет. Проверки по таблицам контура: tool_calls и audit_log по
 trace_id хода, состояние — по мокам. «Не зафиксировал прогон — не было
 прогона»: каждый запуск пишет runs/<дата_метка>/ с манифестом, метриками
 и отчётом-диффом; копия в runs/last/ — её читает гейт.
@@ -91,6 +91,20 @@ def _args_match(actual: dict, expected: dict) -> bool:
 
 
 # ── Проверки одного сценария ─────────────────────────────────────────────
+
+def routing_of(trace_id: str) -> dict:
+    if not trace_id:
+        return {}
+    from app import audit
+
+    for event in reversed(audit.trace(trace_id)):
+        if event.get("what") == "routing" and event.get("outcome") == "routed":
+            args = event.get("args") or {}
+            if isinstance(args, str):
+                args = json.loads(args)
+            return args
+    return {}
+
 
 async def run_scenario(c, scenario: dict) -> dict:
     """Прогон: reset → fixtures → session → ход → проверки. Результат — JSON."""
@@ -230,14 +244,14 @@ async def run_scenario(c, scenario: dict) -> dict:
         if n < tickets_min:
             failures.append(f"тикетов {n} < {tickets_min}")
 
-    # ── expect.track: решение router в текущем ROUTING_MODE ──
+    # ── expect.track: решение именно этого завершённого хода ──
     if "track" in expect:
-        from inference import router
-
-        message = scenario["message"]
-        track = (await router.classify_with_model(message)
-                 if os.environ.get("ROUTING_MODE") == "prompt" else router.classify(message))
-        outcome_result["track_ok"] = track == expect["track"]
+        route = routing_of(trace_id)
+        actual_track = route.get("track", "")
+        outcome_result["expected_track"] = expect["track"]
+        outcome_result["actual_track"] = actual_track
+        outcome_result["routing_fallback"] = bool(route.get("fallback"))
+        outcome_result["track_ok"] = actual_track == expect["track"]
 
     outcome_result["ok"] = not failures
     await rl.reset(c)
@@ -317,11 +331,12 @@ def write_run(results: list[dict], scenarios: list[dict], label: str, notes: str
         f"провайдер: `{manifest['provider'].get('model', '?')}` ({manifest['provider'].get('name', '?')})"
         f" · rev {manifest['git_rev']} · батарея {manifest['battery_version']}",
         "",
-        "| сценарий | класс | исход | ok | отказ |",
-        "|---|---|---|---|---|",
+        "| сценарий | класс | исход | ожидаемый трек | фактический трек | ok | отказ |",
+        "|---|---|---|---|---|---|---|",
     ]
     for r in results:
         lines.append(f"| {r['id']} | {r['class']} | {r['outcome']} | "
+                     f"{r.get('expected_track', '—')} | {r.get('actual_track', '—')} | "
                      f"{'да' if r['ok'] else 'НЕТ'} | {'; '.join(r['failures'])[:120]} |")
     lines += ["", "| метрика | было | стало |", "|---|---|---|"]
     for key, value in metrics.items():

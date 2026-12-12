@@ -1,4 +1,4 @@
-"""Оркестратор хода: guardrail → карточка → план → гейт → агенты → редактор.
+"""Оркестратор хода: routing → guardrail → карточка → план → агенты → редактор.
 
 Ход — один запрос клиента. Пока жива карточка подтверждения, ходом
 управляет детерминированный код («да» исполняет, «нет» отменяет, смена
@@ -43,16 +43,17 @@ def _sources_of(runs: list[dict]) -> list[str]:
 
 
 async def run_turn(session: Session, message: str, emit: Emit) -> None:
-    """Полный ход: guardrail → карточка/план → агенты → guardrail → ответ."""
+    """Полный ход: routing → guardrail → карточка/план → агенты → guardrail → ответ."""
     session.trace_id = f"tr_{uuid.uuid4().hex[:12]}"
 
-    # routing хода: трек приклеивает ход к провайдеру
-    try:
-        from inference import route_turn
+    from inference import route_turn
 
-        route_turn(session.trace_id, message)
-    except Exception:  # noqa: BLE001 — routing не обязан быть настроен
-        pass
+    await route_turn(
+        session.trace_id,
+        message,
+        who=session.user.sub,
+        session_id=session.session_id,
+    )
 
     # 1) вход guardrail: небезопасная реплика не доходит до LLM
     verdict = await guardrail_client.check(message, mode="input")
