@@ -179,6 +179,89 @@ async def test_orchestrator_awaits_routing_before_planner(monkeypatch: pytest.Mo
 
 
 @pytest.mark.anyio
+async def test_action_first_mixed_turn_still_runs_kb_and_keeps_confirmation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from app import cards, guardrail_client, orchestrator
+
+    class PendingCard:
+        pending_id = "pending-mixed"
+        view = {"что": "блокировка карты"}
+
+        def public_view(self, ttl_sec: int) -> dict:
+            return {**self.view, "ttl_sec": ttl_sec}
+
+    pending = PendingCard()
+    session = SimpleNamespace(
+        user=SimpleNamespace(sub="u_4f2a"),
+        session_id="s_action_first",
+        guard_state={},
+        pending_card=None,
+        active_operation=None,
+    )
+    steps = [
+        SimpleNamespace(agent="actions", task="Заблокировать карту 4417", action=True),
+        SimpleNamespace(agent="kb", task="Как разблокировать карту", action=False),
+    ]
+
+    async def routed(*args, **kwargs):
+        return SimpleNamespace(routing_reason="semantic_track")
+
+    async def planned(*args, **kwargs):
+        return SimpleNamespace(steps=steps, question=None)
+
+    calls = []
+
+    async def run(agent, task, trace_id):
+        calls.append(agent)
+        if agent == "actions":
+            session.pending_card = pending
+            return {
+                "report": "Блокировка подготовлена",
+                "tools": [{"tool": "prepare_block_card", "args": {"mask": "4417"}}],
+            }
+        if agent == "kb":
+            return {
+                "report": "Разблокировать карту можно в приложении",
+                "tools": [{
+                    "tool": "search_kb",
+                    "result": {"results": [{"source": "block_card_rules"}]},
+                }],
+            }
+        assert agent == "editor"
+        assert "Разблокировать карту можно в приложении" in task
+        return {"report": "Блокировка ждёт подтверждения. Разблокировать можно в приложении."}
+
+    monkeypatch.setattr("inference.route_turn", routed)
+    monkeypatch.setattr(cards, "active", lambda current: current.pending_card)
+    monkeypatch.setattr(orchestrator, "_plan_of", planned)
+    monkeypatch.setattr(
+        orchestrator, "build_workers", lambda *args, **kwargs: {"actions": "actions", "kb": "kb"}
+    )
+    monkeypatch.setattr(orchestrator, "run_agent", run)
+    monkeypatch.setattr(orchestrator, "build_editor", lambda session: "editor")
+    monkeypatch.setattr(guardrail_client, "check", lambda *args, **kwargs: _safe_verdict())
+    events = []
+
+    async def emit(event: dict) -> None:
+        events.append(event)
+
+    await orchestrator.run_turn(
+        session,
+        "Заблокируй карту 4417 и напомни, как её потом разблокировать",
+        emit,
+    )
+
+    assert calls == ["actions", "kb", "editor"]
+    assert session.pending_card is pending
+    assert any(event.get("type") == "card" and event.get("pending_id") == "pending-mixed" for event in events)
+    assert events[-1]["sources"] == ["block_card_rules"]
+    assert all("execute_action" not in str(call) for call in calls)
+
+
+@pytest.mark.anyio
 async def test_orchestrator_exposes_routing_configuration_error(monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
 

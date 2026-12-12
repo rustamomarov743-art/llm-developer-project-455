@@ -131,6 +131,7 @@ def test_runner_checks_normalized_response_facts_and_tool_contract(
         "args": {
             "track": "simple_read", "fallback": False,
             "mode": "prompt", "effective_classifier": "prompt",
+            "provider_override": "local", "routing_reason": "semantic_track",
         },
     }])
 
@@ -150,6 +151,8 @@ def test_runner_checks_normalized_response_facts_and_tool_contract(
     assert result["model_latency_ms"] == 32
     assert result["routing_mode"] == "prompt"
     assert result["effective_classifier"] == "prompt"
+    assert result["provider_override"] == "local"
+    assert result["routing_reason"] == "semantic_track"
     assert result["routing_valid"] is True
 
 
@@ -178,6 +181,8 @@ def _complete_results() -> tuple[list[dict], list[dict]]:
             "routing_fallback": False,
             "routing_mode": "rule",
             "effective_classifier": "rule",
+            "provider_override": "cloud" if track == "complex" else "local",
+            "routing_reason": "semantic_track",
             "actual_providers": [{
                 "provider": "local", "model": "test-model", "model_version": "test-version"
             }],

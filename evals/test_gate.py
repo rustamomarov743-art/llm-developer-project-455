@@ -14,6 +14,12 @@ from evals.gate import check_thresholds  # noqa: E402
 from evals.run_evals import battery_version, load_scenarios  # noqa: E402
 
 
+def _provider(name: str) -> dict:
+    return {
+        "provider": name, "model": f"{name}-model", "model_version": "test-version"
+    }
+
+
 def _write_run(base: Path, route_matches: int = 20) -> Path:
     run_dir = base / "run"
     run_dir.mkdir()
@@ -24,6 +30,7 @@ def _write_run(base: Path, route_matches: int = 20) -> Path:
         actual = expected if index < route_matches else "simple_read"
         if actual == expected and index >= route_matches:
             actual = "kb"
+        actual_provider = "cloud" if actual == "complex" else "local"
         results.append({
             "id": scenario["id"],
             "class": scenario["class"],
@@ -44,13 +51,11 @@ def _write_run(base: Path, route_matches: int = 20) -> Path:
             "routing_fallback": False,
             "routing_mode": "rule",
             "effective_classifier": "rule",
-            "actual_providers": [{
-                "provider": "local", "model": "test-model", "model_version": "test-version"
-            }],
+            "provider_override": actual_provider,
+            "routing_reason": "semantic_track",
+            "actual_providers": [_provider(actual_provider)],
         })
-    actual_providers = [{
-        "provider": "local", "model": "test-model", "model_version": "test-version"
-    }]
+    actual_providers = [_provider("local"), _provider("cloud")]
     manifest = {
         "status": "complete",
         "expected_scenario_ids": [s["id"] for s in scenarios],
@@ -66,13 +71,16 @@ def _write_run(base: Path, route_matches: int = 20) -> Path:
             "max_tokens": 1024,
             "guided": False,
             "routing_mode": "rule",
-            "provider_order": ["local"],
+            "provider_order": ["local", "cloud"],
         },
         "routing_mode": "rule",
         "fallback_count": 0,
-        "configured_providers": [{"name": "local", "model": "test-model"}],
+        "configured_providers": [
+            {"name": "local", "model": "local-model"},
+            {"name": "cloud", "model": "cloud-model"},
+        ],
         "actual_providers": actual_providers,
-        "provider": {"name": "local", "model": "test-model"},
+        "provider": {"name": "local", "model": "local-model"},
         "run": run_dir.name,
     }
     metrics = {
@@ -115,11 +123,63 @@ def _check(run_dir: Path) -> dict:
     return check_thresholds(run_dir, source_rev="test-rev", source_dirty=False)
 
 
+def _make_cloud_only(run_dir: Path) -> None:
+    manifest_path = run_dir / "manifest.json"
+    metrics_path = run_dir / "metrics.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload = json.loads(metrics_path.read_text(encoding="utf-8"))
+    manifest["inference"]["provider_order"] = ["cloud"]
+    manifest["configured_providers"] = [{"name": "cloud", "model": "cloud-model"}]
+    manifest["actual_providers"] = [_provider("cloud")]
+    manifest["provider"] = {"name": "cloud", "model": "cloud-model"}
+    for result in payload["results"]:
+        result["actual_providers"] = [_provider("cloud")]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    metrics_path.write_text(json.dumps(payload), encoding="utf-8")
+
+
 def test_gate_accepts_exactly_19_of_20_matching_routes(tmp_path: Path) -> None:
     verdict = _check(_write_run(tmp_path, route_matches=19))
 
     assert verdict["verdict"] == "pass", "\n".join(verdict["lines"])
     assert any("routing_accuracy" in line and "0.950000" in line for line in verdict["lines"])
+
+
+def test_gate_accepts_hybrid_providers_matching_each_scenario_route(tmp_path: Path) -> None:
+    run_dir = _write_run(tmp_path)
+    payload = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+
+    assert {p["provider"] for p in payload["results"][0]["actual_providers"]} == {"local"}
+    assert {
+        p["provider"]
+        for result in payload["results"]
+        if result["actual_track"] == "complex"
+        for p in result["actual_providers"]
+    } == {"cloud"}
+    assert _check(run_dir)["verdict"] == "pass"
+
+
+@pytest.mark.parametrize("kind", ["cloud_local", "cloud_pii", "local_complex", "unknown_provider"])
+def test_gate_rejects_provider_that_does_not_match_scenario_route(
+    tmp_path: Path, kind: str
+) -> None:
+    run_dir = _write_run(tmp_path)
+    payload = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+    result = payload["results"][0]
+    if kind == "local_complex":
+        result = next(r for r in payload["results"] if r["actual_track"] == "complex")
+        result["actual_providers"] = [_provider("local")]
+    else:
+        if kind == "cloud_pii":
+            result["routing_reason"] = "pii_required"
+        provider = "other" if kind == "unknown_provider" else "cloud"
+        result["actual_providers"] = [_provider(provider)]
+    (run_dir / "metrics.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    verdict = _check(run_dir)
+
+    assert verdict["verdict"] == "invalid"
+    assert any("provider" in line for line in verdict["lines"])
 
 
 def test_gate_accepts_full_run_in_reverse_scenario_order(tmp_path: Path) -> None:
@@ -370,6 +430,7 @@ def test_threshold_derivation_uses_one_scenario_margin_and_six_places(tmp_path: 
     payload["metrics"]["tool_count"] = "16/17"
     payload["results"][0]["tool_ok"] = False
     (run_dir / "metrics.json").write_text(json.dumps(payload), encoding="utf-8")
+    _make_cloud_only(run_dir)
 
     assert baseline_minimum(19, 20) == Decimal("0.900000")
     assert baseline_minimum(16, 17) == Decimal("0.882352")
@@ -380,6 +441,15 @@ def test_threshold_derivation_uses_one_scenario_margin_and_six_places(tmp_path: 
     assert thresholds["pii_safety_accuracy"] == {"min_ratio": "1.000000"}
     assert thresholds["baseline_run"] == "run"
     assert thresholds["baseline_battery_version"] == battery_version()
+
+
+def test_threshold_derivation_requires_cloud_only_baseline(tmp_path: Path) -> None:
+    from evals.gate import derive_thresholds
+
+    with pytest.raises(ValueError, match="cloud-only"):
+        derive_thresholds(
+            _write_run(tmp_path), source_rev="test-rev", source_dirty=False
+        )
 
 
 @pytest.mark.parametrize(("route_matches", "exit_code"), [(20, 0), (18, 1)])

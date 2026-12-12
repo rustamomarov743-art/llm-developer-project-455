@@ -330,6 +330,8 @@ async def run_scenario(c, scenario: dict) -> dict:
         result["routing_fallback"] = bool(route.get("fallback"))
         result["routing_mode"] = route.get("mode")
         result["effective_classifier"] = route.get("effective_classifier")
+        result["provider_override"] = route.get("provider_override")
+        result["routing_reason"] = route.get("routing_reason")
         result["track_ok"] = actual_track == expected_track and expected_track in VALID_TRACKS
         result["routing_valid"] = (
             expected_track in VALID_TRACKS

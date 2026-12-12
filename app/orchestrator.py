@@ -113,12 +113,15 @@ async def run_turn(session: Session, message: str, emit: Emit) -> None:
         card_before = cards.active(session)
         if plan.steps:
             workers = build_workers(session, agent_ids=tuple(dict.fromkeys(s.agent for s in plan.steps)))
+            card_created = False
             for step in plan.steps:
+                if card_created and step.action:
+                    continue
                 run = await run_agent(workers[step.agent], step.task, trace_id=session.trace_id)
                 runs.append({"agent": step.agent, "task": step.task, **run})
                 fresh = cards.active(session)
                 if fresh is not None and (card_before is None or fresh.pending_id != card_before.pending_id):
-                    break  # карточка создана — ход завершаем: ждём подтверждение
+                    card_created = True
 
         editor = build_editor(session)
         editor_run = await run_agent(editor, editor_task(message, runs), trace_id=session.trace_id)

@@ -147,6 +147,8 @@ def check_thresholds(
     actual_names: set[str] = set()
     classifier_names: set[str] = set()
     configured_names: set[str] = set()
+    manifest_provider_keys: set[tuple] = set()
+    result_provider_keys: set[tuple] = set()
     if manifest:
         if manifest.get("status") != "complete":
             errors.append("status != complete")
@@ -203,6 +205,9 @@ def check_thresholds(
                 errors.append("factual provider/model/version неполны")
             if name:
                 actual_names.add(name)
+                manifest_provider_keys.add(
+                    (name, provider.get("model"), provider.get("model_version"))
+                )
         classifier_providers = manifest.get("classifier_providers") or []
         if mode == "prompt" and not isinstance(classifier_providers, list):
             errors.append("classifier_providers должны быть списком")
@@ -235,6 +240,10 @@ def check_thresholds(
                 errors.append(f"{scenario_id}: отсутствует фактический routing-трек")
             if result.get("routing_valid") is not True:
                 errors.append(f"{scenario_id}: отсутствует валидное routing-событие завершённого хода")
+            pii_required = result.get("routing_reason") == "pii_required"
+            route_provider = "local" if pii_required or result.get("actual_track") != "complex" else "cloud"
+            if result.get("provider_override") != route_provider:
+                errors.append(f"{scenario_id}: provider override не соответствует маршруту/PII")
             if result.get("routing_mode") != mode:
                 errors.append(f"{scenario_id}: routing mode результата не совпадает с manifest")
             expected_classifier = "rule" if mode == "rule" or result.get("routing_fallback") else "prompt"
@@ -245,6 +254,12 @@ def check_thresholds(
             calls = result.get("actual_providers") or []
             if result.get("domain_llm_calls", result.get("llm_calls", 1)) and not calls:
                 errors.append(f"{scenario_id}: нет factual model evidence по llm_calls")
+            single_provider = next(iter(configured_names)) if len(configured_names) == 1 else None
+            expected_provider = (
+                "local" if pii_required
+                else single_provider if single_provider in ("local", "cloud")
+                else route_provider
+            )
             for provider in calls:
                 if not isinstance(provider, dict):
                     errors.append(f"{scenario_id}: невалидная factual provider запись")
@@ -254,6 +269,14 @@ def check_thresholds(
                     errors.append(f"{scenario_id}: factual provider/model/version неполны")
                 if name:
                     actual_names.add(name)
+                    result_provider_keys.add(
+                        (name, provider.get("model"), provider.get("model_version"))
+                    )
+                    if name != expected_provider:
+                        errors.append(
+                            f"{scenario_id}: provider {name} не соответствует маршруту/override "
+                            f"{expected_provider}"
+                        )
             classifier_calls = result.get("classifier_providers") or []
             if mode == "prompt" and not classifier_calls:
                 errors.append(f"{scenario_id}: нет local classifier evidence в llm_calls")
@@ -266,8 +289,8 @@ def check_thresholds(
                     errors.append(f"{scenario_id}: prompt classifier должен использовать local provider")
                 if name:
                     classifier_names.add(name)
-    if len(actual_names) > 1:
-        errors.append(f"смешение провайдеров: {sorted(actual_names)}")
+    if manifest_provider_keys != result_provider_keys:
+        errors.append("manifest actual_providers не совпадают с factual calls сценариев")
     if configured_names and not (actual_names | classifier_names) <= configured_names:
         errors.append("фактический провайдер отсутствует в configured_providers")
 
@@ -368,12 +391,16 @@ def derive_thresholds(
     )
     if verdict["verdict"] == "invalid":
         raise ValueError("baseline недействителен: " + "; ".join(verdict["lines"]))
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    configured = {p.get("name") or p.get("provider") for p in manifest["configured_providers"]}
+    actual = {p.get("provider") or p.get("name") for p in manifest["actual_providers"]}
+    if configured != {"cloud"} or actual != {"cloud"}:
+        raise ValueError("canonical baseline требует cloud-only provider evidence")
     metrics = verdict["metrics"]
     if Decimal(str(metrics["schema_validity"])) != 1 or Decimal(str(metrics["refusal_accuracy"])) != 1:
         raise ValueError("baseline требует schema_validity = refusal_accuracy = 1.0")
     outcome_passed = int(metrics["outcome_count"].split("/")[0])
     tool_passed, tool_total = (int(v) for v in metrics["tool_count"].split("/"))
-    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     return {
         "outcome_pass": {"min_ratio": str(baseline_minimum(outcome_passed, SCENARIO_COUNT))},
         "tool_hit_rate": {"min_ratio": str(baseline_minimum(tool_passed, tool_total))},
