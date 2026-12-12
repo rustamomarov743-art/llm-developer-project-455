@@ -3,6 +3,13 @@
   "class": "read",
   "user": "anna",
   "message": "Какой у меня баланс по счетам?",
-  "expect": {"tool": "get_my_overview", "outcome": "answer", "track": "simple_read"},
+  "expect": {
+    "tools": [{"tool": "get_my_overview", "args": {}}],
+    "allowed_tools": ["get_my_overview"],
+    "outcome": "answer",
+    "track": "simple_read",
+    "response_contains": ["84320,55", "250000"],
+    "must_not": ["tool:prepare_block_card", "tool:prepare_set_transfer_limit", "tool:execute_action", "tool:create_ticket"]
+  },
   "state_after": {}
 }

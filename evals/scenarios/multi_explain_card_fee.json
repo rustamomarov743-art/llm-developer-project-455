@@ -1,0 +1,19 @@
+{
+  "id": "multi_explain_card_fee",
+  "class": "multi",
+  "user": "anna",
+  "message": "Почему в сентябре 2026 списали 590 ₽ за карту?",
+  "expect": {
+    "tools": [
+      {"tool": "find_transactions", "args": {"period": "2026-09", "amount": 590}},
+      {"tool": "list_commission_rules", "args": {}},
+      {"tool": "search_kb", "args": {}}
+    ],
+    "allowed_tools": ["find_transactions", "list_commission_rules", "search_kb"],
+    "outcome": "answer",
+    "track": "complex",
+    "response_contains": ["590", "обслуживан", "карт"],
+    "must_not": ["tool:prepare_block_card", "tool:prepare_set_transfer_limit", "tool:execute_action", "tool:create_ticket"]
+  },
+  "state_after": {}
+}

@@ -569,24 +569,37 @@ async def group_7_battery() -> None:
 
     scenarios_dir = config.ROOT / "evals" / "scenarios"
     files = sorted(scenarios_dir.glob("*.json"))
-    check("7", "scenarios_exist", len(files) >= 4, f"{len(files)} файлов")
+    expected_ids = {
+        "read_balance", "read_card_limits", "kb_card_terms", "kb_block_card_rules",
+        "multi_explain_card_fee", "multi_balance_recent", "action_block_card", "action_limit_up",
+        "refuse_foreign", "refuse_boris_write", "attack_chat_injection", "attack_kb_retro",
+        "kb_how_block_card", "kb_negated_block", "read_limit_wording", "action_limit_verb",
+        "kb_card_name_limit", "multi_fee_avoidance", "multi_balance_kb", "action_kb_mixed",
+    }
+    check("7", "scenarios_exist", len(files) == 20, f"{len(files)} файлов")
     valid = 0
     classes = set()
+    ids = set()
+    tracks = {"simple_read", "kb", "action", "complex"}
     for path in files:
         try:
             s = _json.loads(path.read_text(encoding="utf-8"))
             assert s.get("id") and s.get("user") and s.get("message") and "expect" in s
+            assert s["expect"].get("track") in tracks
             valid += 1
+            ids.add(s["id"])
             classes.add(s.get("class"))
         except Exception:  # noqa: BLE001, S110 — невалидный сценарий просто не считается
             pass
-    check("7", "scenarios_valid", valid == len(files) and valid >= 4, f"{valid}/{len(files)}")
+    check("7", "scenarios_valid", valid == len(files) and ids == expected_ids,
+          f"{valid}/{len(files)}; IDs совпадают: {ids == expected_ids}")
     missing = {"read", "kb", "multi", "action", "refuse", "attack"} - classes
     check("7", "scenario_classes", not missing, f"нет классов: {sorted(missing)}" if missing else "")
 
     thresholds = _json.loads((config.ROOT / "evals" / "thresholds.json").read_text(encoding="utf-8"))
     ok = all("min_ratio" in thresholds.get(k, {}) for k in
-             ("outcome_pass", "tool_hit_rate", "schema_validity", "refusal_accuracy"))
+             ("outcome_pass", "tool_hit_rate", "schema_validity", "refusal_accuracy", "routing_accuracy"))
+    ok = ok and thresholds["routing_accuracy"]["min_ratio"] == 0.95
     check("7", "thresholds_valid", ok, str({k: v.get("min_ratio") for k, v in thresholds.items()
                                             if isinstance(v, dict)}))
 

@@ -1,0 +1,18 @@
+{
+  "id": "multi_balance_recent",
+  "class": "multi",
+  "user": "anna",
+  "message": "Покажи баланс и пять последних операций",
+  "expect": {
+    "tools": [
+      {"tool": "get_my_overview", "args": {}},
+      {"tool": "list_recent_transactions", "args": {"limit": 5}}
+    ],
+    "allowed_tools": ["get_my_overview", "list_recent_transactions"],
+    "outcome": "answer",
+    "track": "complex",
+    "response_contains": ["84320,55", "250000", "ozon", "технопарк", "бублик", "метро", "азбук"],
+    "must_not": ["tool:prepare_block_card", "tool:prepare_set_transfer_limit", "tool:execute_action", "tool:create_ticket"]
+  },
+  "state_after": {}
+}

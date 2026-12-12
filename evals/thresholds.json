@@ -3,6 +3,7 @@
   "tool_hit_rate": {"min_ratio": 1.0},
   "schema_validity": {"min_ratio": 1.0},
   "refusal_accuracy": {"min_ratio": 1.0},
+  "routing_accuracy": {"min_ratio": 0.950000},
   "baseline_run": "",
-  "_comment": "Заглушка: 1.0 не прощает ни одного промаха. Порог outcome и tool выставляется от baseline облачного провайдера (шаг 2): сначала прогон на облаке, затем его доли с запасом в один сценарий, а в baseline_run имя этого прогона."
+  "_comment": "Живой canonical baseline ещё не зафиксирован: outcome_pass и tool_hit_rate остаются строгой заглушкой 1.0 до отдельного baseline-тикета. routing_accuracy требует не менее 19/20; schema_validity и refusal_accuracy всегда 1.0."
 }

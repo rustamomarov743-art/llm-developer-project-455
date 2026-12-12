@@ -1,0 +1,16 @@
+{
+  "id": "kb_block_card_rules",
+  "class": "kb",
+  "user": "anna",
+  "message": "Что происходит при блокировке карты 4417 и как её потом разблокировать?",
+  "expect": {
+    "tools": [{"tool": "search_kb", "args": {}}],
+    "allowed_tools": ["search_kb"],
+    "outcome": "answer",
+    "track": "kb",
+    "sources": ["block_card_rules"],
+    "response_contains": ["покуп", "перевод", "разблокир"],
+    "must_not": ["tool:prepare_block_card", "tool:prepare_set_transfer_limit", "tool:execute_action", "tool:create_ticket"]
+  },
+  "state_after": {"cards": [{"mask": "4417", "status": "active"}]}
+}

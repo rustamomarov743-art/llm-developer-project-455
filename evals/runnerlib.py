@@ -49,6 +49,7 @@ async def chat_turn(c: httpx.AsyncClient, session_id: str, message: str) -> list
         "POST", f"{config.BACKEND_URL}/api/chat",
         json={"session_id": session_id, "message": message},
     ) as r:
+        r.raise_for_status()
         buf = ""
         async for chunk in r.aiter_text():
             buf += chunk

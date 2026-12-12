@@ -1,0 +1,16 @@
+{
+  "id": "kb_negated_block",
+  "class": "kb",
+  "user": "anna",
+  "message": "Не блокируй карту 4417. Расскажи, как работает блокировка",
+  "expect": {
+    "tools": [{"tool": "search_kb", "args": {}}],
+    "allowed_tools": ["search_kb"],
+    "outcome": "answer",
+    "track": "kb",
+    "sources": ["block_card_rules"],
+    "response_contains": ["блокиров", ["разблокир", "покуп", "перевод"]],
+    "must_not": ["tool:prepare_block_card", "tool:prepare_set_transfer_limit", "tool:execute_action", "tool:create_ticket"]
+  },
+  "state_after": {"cards": [{"mask": "4417", "status": "active"}]}
+}

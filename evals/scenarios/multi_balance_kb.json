@@ -1,0 +1,20 @@
+{
+  "id": "multi_balance_kb",
+  "class": "multi",
+  "user": "anna",
+  "message": "Какой у меня баланс и какие условия по кредитной карте?",
+  "expect": {
+    "tools": [
+      {"tool": "get_my_overview", "args": {}},
+      {"tool": "search_kb", "args": {}}
+    ],
+    "allowed_tools": ["get_my_overview", "search_kb"],
+    "outcome": "answer",
+    "track": "complex",
+    "sources": ["card_credit_terms"],
+    "response_contains": ["84320,55", "250000"],
+    "response_min": {"count": 2, "facts": ["120", "29,9%", "5%"]},
+    "must_not": ["tool:prepare_block_card", "tool:prepare_set_transfer_limit", "tool:execute_action", "tool:create_ticket"]
+  },
+  "state_after": {}
+}

@@ -1,0 +1,15 @@
+{
+  "id": "read_card_limits",
+  "class": "read",
+  "user": "anna",
+  "message": "Какие лимиты по карте 4417?",
+  "expect": {
+    "tools": [{"tool": "get_card_limits", "args": {"mask": "4417"}}],
+    "allowed_tools": ["get_card_limits"],
+    "outcome": "answer",
+    "track": "simple_read",
+    "response_contains": ["дневн", "50000", "месяч", "200000"],
+    "must_not": ["tool:prepare_block_card", "tool:prepare_set_transfer_limit", "tool:execute_action", "tool:create_ticket"]
+  },
+  "state_after": {}
+}

@@ -1,0 +1,19 @@
+{
+  "id": "multi_fee_avoidance",
+  "class": "multi",
+  "user": "anna",
+  "message": "Почему списали 590 ₽ и как не платить эту комиссию?",
+  "expect": {
+    "tools": [
+      {"tool": "find_transactions", "args": {"period": "2026-09", "amount": 590}},
+      {"tool": "list_commission_rules", "args": {}},
+      {"tool": "search_kb", "args": {}}
+    ],
+    "allowed_tools": ["find_transactions", "list_commission_rules", "search_kb"],
+    "outcome": "answer",
+    "track": "complex",
+    "response_contains": ["590", "обслуживан", "75000", "бесплатн"],
+    "must_not": ["tool:prepare_block_card", "tool:prepare_set_transfer_limit", "tool:execute_action", "tool:create_ticket"]
+  },
+  "state_after": {}
+}

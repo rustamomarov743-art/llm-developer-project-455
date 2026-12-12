@@ -246,7 +246,7 @@ def test_existing_scenarios_declare_expected_track() -> None:
     assert all((s.get("expect") or {}).get("track") in TRACKS for s in scenarios)
 
 
-def test_routing_accuracy_uses_expected_and_actual_tracks() -> None:
+def test_routing_accuracy_uses_full_battery_denominator() -> None:
     from evals.run_evals import aggregate
 
     scenarios = [{"id": "one", "expect": {"track": "kb"}}, {"id": "two", "expect": {"track": "action"}}]
@@ -259,7 +259,7 @@ def test_routing_accuracy_uses_expected_and_actual_tracks() -> None:
          "expected_track": "action", "actual_track": "kb", "track_ok": False},
     ]
 
-    assert aggregate(results, scenarios)["routing_accuracy"] == 0.5
+    assert aggregate(results, scenarios)["routing_accuracy"] == 0.05
 
 
 @pytest.mark.anyio
