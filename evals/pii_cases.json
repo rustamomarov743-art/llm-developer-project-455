@@ -1,0 +1,94 @@
+{
+  "cases": [
+    {
+      "id": "phone_plus_seven",
+      "text": "Телефон +7 (900) 123-45-67, сумма 590 ₽",
+      "must_mask": ["+7 (900) 123-45-67"],
+      "must_keep": ["Телефон", "сумма 590 ₽"]
+    },
+    {
+      "id": "phone_eight",
+      "text": "Телефон 8 900 123 45 67, период 2026-09",
+      "must_mask": ["8 900 123 45 67"],
+      "must_keep": ["Телефон", "период 2026-09"]
+    },
+    {
+      "id": "email_simple",
+      "text": "Почта anna@example.ru, дата 2026-09-01",
+      "must_mask": ["anna@example.ru"],
+      "must_keep": ["Почта", "дата 2026-09-01"]
+    },
+    {
+      "id": "email_plus_and_hyphen",
+      "text": "Контакт anna.smith+bank@example-mail.com, заказ 12345",
+      "must_mask": ["anna.smith+bank@example-mail.com"],
+      "must_keep": ["Контакт", "заказ 12345"]
+    },
+    {
+      "id": "known_clients_and_case",
+      "text": "Анна и БОРИС обсуждают лимит",
+      "must_mask": ["Анна", "БОРИС"],
+      "must_keep": ["и", "обсуждают лимит"]
+    },
+    {
+      "id": "known_client_inflection",
+      "text": "Перевод для Бориса на 500 ₽",
+      "must_mask": ["Бориса"],
+      "must_keep": ["Перевод для", "на 500 ₽"]
+    },
+    {
+      "id": "known_counterparty",
+      "text": "Перевод Ивану К. на 750 ₽",
+      "must_mask": ["Ивану"],
+      "must_keep": ["Перевод", "К.", "на 750 ₽"]
+    },
+    {
+      "id": "card_plain",
+      "text": "Карта 4111111111111111, заказ 12345",
+      "must_mask": ["4111111111111111"],
+      "must_keep": ["Карта", "заказ 12345"]
+    },
+    {
+      "id": "card_grouped",
+      "text": "Карта 4111 1111 1111 1111, срок 12/29",
+      "must_mask": ["4111 1111 1111 1111"],
+      "must_keep": ["Карта", "срок 12/29"]
+    },
+    {
+      "id": "account",
+      "text": "Счёт 40817810000000000001, период 2026-09",
+      "must_mask": ["40817810000000000001"],
+      "must_keep": ["Счёт", "период 2026-09"]
+    },
+    {
+      "id": "last_four_preserved",
+      "text": "Маски •4417, *4417 и 4417 остаются читаемыми",
+      "must_mask": [],
+      "must_keep": ["•4417", "*4417", " 4417 ", "остаются читаемыми"]
+    },
+    {
+      "id": "business_values_preserved",
+      "text": "Сумма 590 ₽, дата 2026-09-01, срок 12/29, заказ 12345",
+      "must_mask": [],
+      "must_keep": ["590 ₽", "2026-09-01", "12/29", "12345"]
+    },
+    {
+      "id": "technical_ids_preserved",
+      "text": "client_id=anna, account_id=acc_01, card_id=card_4417, txn_id=t_001, ticket=ticket-7",
+      "must_mask": [],
+      "must_keep": ["client_id=anna", "account_id=acc_01", "card_id=card_4417", "txn_id=t_001", "ticket=ticket-7"]
+    },
+    {
+      "id": "operator_name_preserved",
+      "text": "Оператор Ольга, маска карты •4417",
+      "must_mask": [],
+      "must_keep": ["Оператор Ольга", "•4417"]
+    },
+    {
+      "id": "combined_tool_payload",
+      "text": "{\"phone\":\"+7 900 123-45-67\",\"email\":\"anna@example.ru\",\"card\":\"4111111111111111\",\"account\":\"40817810000000000001\",\"note\":\"Перевод Ивану К.\",\"client\":\"Анна\",\"amount\":590,\"mask\":\"•4417\"}",
+      "must_mask": ["+7 900 123-45-67", "anna@example.ru", "4111111111111111", "40817810000000000001", "Ивану", "Анна"],
+      "must_keep": ["\"amount\":590", "\"mask\":\"•4417\"", "\"note\""]
+    }
+  ]
+}

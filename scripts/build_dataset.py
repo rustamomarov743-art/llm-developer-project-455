@@ -26,10 +26,12 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import re
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import yaml
@@ -125,15 +127,37 @@ def signature(record: dict) -> str:
     разными. Полные повторы с одинаковым ходом инструментов — шум сбора
     (реплей ходит одними и теми же сценариями), их снимает dedup.
     """
-    raise NotImplementedError("TODO(датасет)")
+    tools = []
+    for message in record["messages"]:
+        for call in message.get("tool_calls") or []:
+            function = call.get("function") or {}
+            arguments = function.get("arguments") or ""
+            try:
+                arguments = json.dumps(
+                    json.loads(arguments), ensure_ascii=False, sort_keys=True, separators=(",", ":")
+                )
+            except (json.JSONDecodeError, TypeError):
+                arguments = _norm(str(arguments))
+            tools.append([function.get("name") or "", arguments])
+    payload = json.dumps(
+        [_last_user(record).strip().lower(), tools, record.get("agent") or ""],
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    payload = re.sub(r"\s+", " ", payload)
+    return hashlib.sha1(payload.encode("utf-8")).hexdigest()
 
 
 def dedup(records: list[dict]) -> tuple[list[dict], int]:
-    """Первый по сигнатуре остаётся, повторные выбрасываются.
-
-    Возвращает (записи без повторов, сколько снято).
-    """
-    raise NotImplementedError("TODO(датасет)")
+    """Первый по сигнатуре остаётся, повторные выбрасываются."""
+    unique = []
+    seen = set()
+    for record in records:
+        key = signature(record)
+        if key not in seen:
+            seen.add(key)
+            unique.append(record)
+    return unique, len(records) - len(unique)
 
 
 def heldout_violations(records: list[dict], scenarios: list[dict]) -> list[str]:
@@ -146,7 +170,15 @@ def heldout_violations(records: list[dict], scenarios: list[dict]) -> list[str]:
     исходную фразу. Похожесть проверка не ловит, только дословный текст.
     Возвращает список id нарушителей.
     """
-    raise NotImplementedError("TODO(датасет)")
+    exam = [_norm(scenario.get("message") or "") for scenario in scenarios]
+    exam = [message for message in exam if message]
+    violations = []
+    for record in records:
+        users = [_norm(message.get("content") or "") for message in record.get("messages", [])
+                 if message.get("role") == "user"]
+        if any(expected in content for content in users for expected in exam):
+            violations.append(record.get("id") or record.get("origin") or "unknown")
+    return violations
 
 
 # ── Разбор захвата → записи chat-формата ──────────────────────────────────
@@ -378,7 +410,35 @@ def write_dataset(records: list[dict]) -> dict:
     classes_missing, teacher, battery_version, date. Пустые классы покажет
     _print_stats — баланс добирают синтетикой.
     """
-    raise NotImplementedError("TODO(датасет)")
+    scenarios = load_scenarios()
+    violations = set(heldout_violations(records, scenarios))
+    heldout = []
+    training = []
+    for record in records:
+        record_id = record.get("id") or record.get("origin") or "unknown"
+        if str(record.get("origin") or "").startswith("battery:") or record_id in violations:
+            heldout.append(record)
+        else:
+            training.append(record)
+    training, removed = dedup(training)
+    _write_jsonl(training, OUT_DIR / "dataset.jsonl")
+    _write_jsonl(heldout, OUT_DIR / "heldout.jsonl")
+    stats = {
+        "total": len(training),
+        "heldout": len(heldout),
+        "dedup_removed": removed,
+        "by_source": _count(training, "source"),
+        "by_class": _count(training, "class"),
+        "by_agent": _count(training, "agent"),
+        "classes_missing": [cls for cls in CLASSES if not any(r.get("class") == cls for r in training)],
+        "teacher": os.environ.get("DATASET_TEACHER", "cloud"),
+        "battery_version": battery_version(),
+        "date": datetime.now().isoformat(timespec="seconds"),
+    }
+    (OUT_DIR / "stats.json").write_text(
+        json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    return stats
 
 
 def _count(records: list[dict], key: str) -> dict[str, int]:
@@ -395,7 +455,22 @@ def to_sharegpt(records: list[dict], path: Path) -> None:
     tool→observation, assistant с tool_calls→function_call (JSON списка),
     обычный assistant→gpt.
     """
-    raise NotImplementedError("TODO(датасет)")
+    roles = {"system": "system", "user": "human", "tool": "observation", "assistant": "gpt"}
+    conversations = []
+    for record in records:
+        messages = []
+        for message in record["messages"]:
+            role = message.get("role")
+            if role not in roles:
+                continue
+            target = "function_call" if role == "assistant" and message.get("tool_calls") else roles[role]
+            value = message.get("content") or ""
+            if target == "function_call":
+                value = json.dumps(message["tool_calls"], ensure_ascii=False)
+            messages.append({"from": target, "value": value})
+        conversations.append({"conversations": messages})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(conversations, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def export_sharegpt(src_dir: Path = OUT_DIR, path: Path | None = None) -> int:

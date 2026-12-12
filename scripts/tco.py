@@ -58,24 +58,63 @@ def main() -> None:
     parser.add_argument("--out", default="", help="путь для markdown (по умолчанию stdout)")
     args = parser.parse_args()
 
-    # TODO(экономика): посчитайте стоимость трёх конфигураций и break-even.
-    # Токены на диалог = tokens_per_call × calls_per_dialog; без флагов средние
-    # берутся из llm_calls через _avg_from_llm_calls().
-    # Облако: диалоги × токены / 1e6 × смешанная цена, где смешанная цена
-    # = 0.8 × LLM_CLOUD_PRICE_IN_RUB_PER_1M + 0.2 × LLM_CLOUD_PRICE_OUT_RUB_PER_1M
-    # (по умолчанию 60 и 180).
-    # Локаль: фиксированные в месяц (железо / (amort_years × 12) или аренда,
-    # плюс power_w / 1000 × HOURS_PER_MONTH × kwh_price) + диалоги × токены / 1e6
-    # × LLM_LOCAL_RUB_PER_1M (по умолчанию 2).
-    # Гибрид: local_share = args.local_share (доля вызовов на локали, по умолчанию
-    # 0.8), облаку остаётся 1 − local_share. Переменные = диалоги × токены / 1e6
-    # × (local_share × LLM_LOCAL_RUB_PER_1M + облачная доля × смешанная цена),
-    # фиксированные = фиксированные локали × local_share.
-    # Выведите markdown-таблицу «фиксированные / переменные / итого / ₽ за диалог»
-    # и строку break-even, а с --out запишите её в файл. Суммы печатайте целыми
-    # рублями без разделителей разрядов (3940, а не 3 940): автопроверка ищет числа
-    # в выводе по подстроке.
-    raise NotImplementedError("TODO(экономика)")
+    if not 0 <= args.local_share <= 1:
+        parser.error("--local-share должен быть в диапазоне 0..1")
+    if args.dialogs_per_month <= 0:
+        parser.error("--dialogs-per-month должен быть больше нуля")
+
+    measured_tokens = measured_calls = 0.0
+    if args.from_llm_calls or not args.tokens_per_call or not args.calls_per_dialog:
+        measured_tokens, measured_calls = _avg_from_llm_calls()
+    tokens_per_call = args.tokens_per_call or measured_tokens
+    calls_per_dialog = args.calls_per_dialog or measured_calls
+    tokens_per_dialog = tokens_per_call * calls_per_dialog
+
+    cloud_price = (
+        0.8 * float(os.environ.get("LLM_CLOUD_PRICE_IN_RUB_PER_1M", "60"))
+        + 0.2 * float(os.environ.get("LLM_CLOUD_PRICE_OUT_RUB_PER_1M", "180"))
+    )
+    local_price = float(os.environ.get("LLM_LOCAL_RUB_PER_1M", "2"))
+    amortization = (
+        args.hardware_cost / (args.amort_years * 12) if not args.rent_monthly else 0
+    )
+    local_fixed = (
+        args.rent_monthly
+        + amortization
+        + args.power_w / 1000 * HOURS_PER_MONTH * args.kwh_price
+    )
+    million_dialog_tokens = args.dialogs_per_month * tokens_per_dialog / 1_000_000
+    cloud_variable = million_dialog_tokens * cloud_price
+    local_variable = million_dialog_tokens * local_price
+    hybrid_variable = million_dialog_tokens * (
+        args.local_share * local_price + (1 - args.local_share) * cloud_price
+    )
+    rows = (
+        ("облако", 0.0, cloud_variable),
+        ("локаль", local_fixed, local_variable),
+        ("гибрид", local_fixed * args.local_share, hybrid_variable),
+    )
+    lines = [
+        "| конфигурация | фиксированные ₽/мес | переменные ₽/мес | итого ₽/мес | ₽ за диалог |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for name, fixed, variable in rows:
+        total = fixed + variable
+        lines.append(
+            f"| {name} | {fixed:.0f} | {variable:.0f} | {total:.0f} "
+            f"| {total / args.dialogs_per_month:.2f} |"
+        )
+    cloud_per_dialog = cloud_variable / args.dialogs_per_month
+    local_variable_per_dialog = local_variable / args.dialogs_per_month
+    if cloud_per_dialog > local_variable_per_dialog:
+        break_even = local_fixed / (cloud_per_dialog - local_variable_per_dialog)
+        lines.append(f"\nbreak-even: {break_even:.0f} диалогов в месяц — дальше локаль дешевле облака.")
+    else:
+        lines.append("\nbreak-even: недостижим — переменная стоимость локали не ниже облачной.")
+    body = "\n".join(lines) + "\n"
+    print(body, end="")
+    if args.out:
+        Path(args.out).write_text(body, encoding="utf-8")
 
 if __name__ == "__main__":
     main()

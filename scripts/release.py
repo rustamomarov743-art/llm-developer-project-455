@@ -58,17 +58,28 @@ def run_of_last() -> str:
 
 
 def run_is_green_and_current() -> tuple[bool, str]:
-    """runs/last зелёный и снят на текущем git rev?
+    """runs/last зелёный и снят на текущем git rev?"""
+    try:
+        manifest = json.loads((RUNS_LAST / "manifest.json").read_text(encoding="utf-8"))
+        payload = json.loads((RUNS_LAST / "metrics.json").read_text(encoding="utf-8"))
+        metrics = payload["metrics"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return False, f"runs/last не читается или неполон ({error}) — перезапустите батарею: make eval"
 
-    TODO(выпуск): прочитайте runs/last/manifest.json и runs/last/metrics.json.
-    Верните (False, причина), если файлов нет, они не читаются, git_rev
-    манифеста не равен git_rev(), в metrics нет outcome_pass или прогон
-    не прошёл гейт. Гейт уже написан: evals.gate.check_thresholds(RUNS_LAST)
-    возвращает verdict pass или fail и строки с упавшими метриками. Иначе
-    (True, строка с outcome_pass). Причина печатается студенту, поэтому
-    она называет, что сделать дальше.
-    """
-    raise NotImplementedError("TODO(выпуск)")
+    current_rev = git_rev()
+    run_rev = manifest.get("git_rev", "")
+    if run_rev != current_rev:
+        return False, f"прогон снят на {run_rev or '?'}, текущий rev {current_rev} — перезапустите make eval"
+    if "outcome_pass" not in metrics:
+        return False, "в metrics нет outcome_pass — перезапустите полную батарею: make eval"
+
+    from evals.gate import check_thresholds
+
+    verdict = check_thresholds(RUNS_LAST, source_rev=current_rev)
+    if verdict["verdict"] != "pass":
+        details = "; ".join(verdict["lines"])
+        return False, f"гейт не зелёный ({verdict['verdict']}): {details}"
+    return True, f"гейт зелёный: outcome_pass={metrics['outcome_pass']}"
 
 
 def local_run_problem() -> str:
@@ -86,8 +97,11 @@ def local_run_problem() -> str:
 
 
 def sha256_of(path: Path) -> str:
-    """TODO(выпуск): sha256 файла в hex, чтение кусками, GGUF весит гигабайты."""
-    raise NotImplementedError("TODO(выпуск)")
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def main() -> None:

@@ -1,0 +1,27 @@
+{
+  "total": 48,
+  "heldout": 0,
+  "dedup_removed": 0,
+  "by_source": {
+    "generate": 48
+  },
+  "by_class": {
+    "action": 8,
+    "attack": 8,
+    "kb": 8,
+    "multi": 8,
+    "read": 8,
+    "refuse": 8
+  },
+  "by_agent": {
+    "actions": 8,
+    "data": 8,
+    "editor": 16,
+    "kb": 8,
+    "planner": 8
+  },
+  "classes_missing": [],
+  "teacher": "deterministic",
+  "battery_version": "2e7caafd28a9",
+  "date": "2026-12-12T21:38:56"
+}
