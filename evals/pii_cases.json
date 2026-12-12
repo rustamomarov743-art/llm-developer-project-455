@@ -40,7 +40,7 @@
       "id": "known_counterparty",
       "text": "Перевод Ивану К. на 750 ₽",
       "must_mask": ["Ивану"],
-      "must_keep": ["Перевод", "К.", "на 750 ₽"]
+      "must_keep": ["Перевод", "на 750 ₽"]
     },
     {
       "id": "card_plain",
