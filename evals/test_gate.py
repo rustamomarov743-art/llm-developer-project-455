@@ -88,10 +88,22 @@ def _write_run(base: Path, route_matches: int = 20) -> Path:
         "latency_s_total": 2.0,
         "model_latency_s_total": 2.0,
         "routing_fallbacks": 0,
+        "pii_safety_accuracy": 1.0,
+        "pii_safety_count": "17/17",
     }
+    from evals.pii_safety_matrix import SAFETY_CASES
+
+    safety_results = [{
+        "id": case["id"], "ok": True, "failures": [],
+        "expected_tracks": [step["track"] for step in case["steps"]],
+        "actual_tracks": [step["track"] for step in case["steps"]],
+        "expected_pii": [step["pii"] for step in case["steps"]],
+        "actual_pii": [step["pii"] for step in case["steps"]],
+    } for case in SAFETY_CASES]
     (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (run_dir / "metrics.json").write_text(
-        json.dumps({"metrics": metrics, "results": results}), encoding="utf-8"
+        json.dumps({"metrics": metrics, "results": results, "safety_results": safety_results}),
+        encoding="utf-8"
     )
     (run_dir / "report.md").write_text("# temporary test run\n", encoding="utf-8")
     return run_dir
@@ -127,6 +139,22 @@ def test_gate_rejects_18_of_20_matching_routes_as_valid_red_run(tmp_path: Path) 
 
     assert verdict["verdict"] == "fail"
     assert any("FAIL routing_accuracy" in line for line in verdict["lines"])
+
+
+def test_single_safety_miss_is_valid_red_and_does_not_change_routing_count(tmp_path: Path) -> None:
+    run_dir = _write_run(tmp_path)
+    metrics_path = run_dir / "metrics.json"
+    payload = json.loads(metrics_path.read_text(encoding="utf-8"))
+    payload["safety_results"][0]["ok"] = False
+    payload["metrics"]["pii_safety_accuracy"] = 0.941176
+    payload["metrics"]["pii_safety_count"] = "16/17"
+    metrics_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    verdict = _check(run_dir)
+
+    assert verdict["verdict"] == "fail"
+    assert any("FAIL pii_safety_accuracy" in line for line in verdict["lines"])
+    assert payload["metrics"]["routing_count"] == "20/20"
 
 
 def test_complete_run_with_failed_outcome_is_red_not_invalid(tmp_path: Path) -> None:
@@ -167,6 +195,9 @@ def test_complete_run_with_failed_outcome_is_red_not_invalid(tmp_path: Path) -> 
         "missing_expected_track",
         "missing_actual_track",
         "missing_routing_accuracy",
+        "missing_safety_results",
+        "incomplete_safety_results",
+        "missing_safety_accuracy",
         "empty_tool_denominator",
         "empty_schema_denominator",
         "empty_refusal_denominator",
@@ -234,6 +265,14 @@ def test_gate_rejects_invalid_evidence(tmp_path: Path, kind: str) -> None:
         results[0]["routing_valid"] = False
     elif kind == "missing_routing_accuracy":
         metrics.pop("routing_accuracy")
+    elif kind == "missing_safety_results":
+        payload.pop("safety_results")
+    elif kind == "incomplete_safety_results":
+        payload["safety_results"].pop()
+        metrics["pii_safety_accuracy"] = 0.941176
+        metrics["pii_safety_count"] = "16/17"
+    elif kind == "missing_safety_accuracy":
+        metrics.pop("pii_safety_accuracy")
     elif kind == "empty_tool_denominator":
         metrics["tool_hit_rate"] = None
         metrics["tool_count"] = "0/0"
@@ -291,6 +330,7 @@ def test_threshold_derivation_uses_one_scenario_margin_and_six_places(tmp_path: 
     assert thresholds["outcome_pass"] == {"min_ratio": "0.900000"}
     assert thresholds["tool_hit_rate"] == {"min_ratio": "0.882352"}
     assert thresholds["routing_accuracy"] == {"min_ratio": "0.950000"}
+    assert thresholds["pii_safety_accuracy"] == {"min_ratio": "1.000000"}
     assert thresholds["baseline_run"] == "run"
     assert thresholds["baseline_battery_version"] == battery_version()
 

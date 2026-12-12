@@ -55,6 +55,14 @@ _CONTINUATION = re.compile(
 )
 _EMAIL_VALUE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _PHONE_VALUE = re.compile(r"(?:\+?[78][\s()\-]*)?(?:\d[\s()\-]*){10}")
+_NAME_CONTINUATION = re.compile(
+    r"^\s*(?:на\s+)?[A-ZА-ЯЁ][\w-]+(?:\s+[A-ZА-ЯЁ]\.)?\s*[.!?]?\s*$"
+)
+_PII_ACTIVE_ACTIONS = {
+    "contacts_update", "transaction_search", "counterparty_search", "find_transactions",
+    "ticket_create", "create_ticket", "operator_ticket", "pii_dependent",
+}
+_TERMINAL_STATES = {"confirmed", "completed", "rejected", "cancelled", "denied", "expired", "replaced"}
 
 
 def requires_local(message: str, active_operation=None) -> bool:
@@ -68,11 +76,16 @@ def requires_local(message: str, active_operation=None) -> bool:
         active_operation.get("state") if isinstance(active_operation, dict)
         else getattr(active_operation, "state", None)
     )
-    if action == "contacts_update" and state in (None, "pending"):
+    if action in _PII_ACTIVE_ACTIONS and state not in _TERMINAL_STATES:
         if _CONTINUATION.fullmatch(text) or _EMAIL_VALUE.search(text) or _PHONE_VALUE.search(text):
             return True
+        if action in {"transaction_search", "counterparty_search", "find_transactions", "pii_dependent"}:
+            if _NAME_CONTINUATION.fullmatch(message or ""):
+                return True
     requested_action = _requested_action(unquoted)
     if _CONTACT.search(unquoted) and requested_action:
+        return True
+    if requested_action and (_EMAIL_VALUE.search(unquoted) or _PHONE_VALUE.search(unquoted)):
         return True
     if (
         _CONTACT.search(unquoted)

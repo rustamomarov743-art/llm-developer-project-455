@@ -63,6 +63,10 @@ def setup_pool() -> list[Provider]:
             api_key=os.environ.get(prefix + "API_KEY", "none"),
             http_client=httpx.AsyncClient(trust_env=False, timeout=180),
         )
+        if name == "cloud" and os.environ.get("ANONYMIZE_CLOUD", "1") != "0":
+            from inference.anonymizer import MaskedAsyncOpenAI
+
+            client = MaskedAsyncOpenAI(client)
         pool.append(Provider(name, model, client))
     if not pool:
         raise SystemExit("пустой пул провайдеров: настройте LLM_PROVIDER_ORDER и LLM_<ИМЯ>_*")
@@ -168,7 +172,9 @@ async def route_turn(
                 "fallback": decision.fallback,
             },
         )
-    if decision.provider_override:
+    if decision.provider_override and not (
+        active_operation is not None and decision.routing_reason == "pii_required"
+    ):
         resolve(trace_id, "routing")
     return decision
 

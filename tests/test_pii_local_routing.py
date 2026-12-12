@@ -140,6 +140,34 @@ async def test_new_topic_does_not_inherit_contact_override(provider_pool) -> Non
 
 
 @pytest.mark.anyio
+async def test_active_counterparty_search_makes_name_continuation_local(provider_pool) -> None:
+    from types import SimpleNamespace
+
+    providers, _ = provider_pool
+    active = SimpleNamespace(action="transaction_search", details={}, state="awaiting_value")
+
+    decision = await providers.route_turn(
+        "tr_active_counterparty", "Фёдору В.", active_operation=active
+    )
+
+    assert decision.provider_override == "local"
+    assert decision.routing_reason == "pii_required"
+
+
+@pytest.mark.anyio
+async def test_ambiguous_contact_update_fails_closed(provider_pool) -> None:
+    providers, _ = provider_pool
+
+    decision = await providers.route_turn(
+        "tr_ambiguous_contact", "Измени данные на new@example.ru"
+    )
+
+    assert decision.track == "action"
+    assert decision.provider_override == "local"
+    assert decision.routing_reason == "pii_required"
+
+
+@pytest.mark.anyio
 async def test_safety_detector_failure_fails_closed_without_pii_audit(
     provider_pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -248,6 +276,62 @@ async def test_orchestrator_supplies_active_pii_operation_to_safety(
     assert decision.routing_reason == "pii_required"
 
 
+@pytest.mark.anyio
+async def test_complex_cloud_route_masks_every_message_and_tool_argument(
+    provider_pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import copy
+    import json
+
+    from core import db
+    from inference.anonymizer import MaskedAsyncOpenAI
+    from services import store
+
+    providers, _ = provider_pool
+    monkeypatch.setattr(store, "clients_all_names", lambda: ["Анна", "Борис"])
+    monkeypatch.setattr(db, "fetchall", lambda *args, **kwargs: [])
+    decision = await providers.route_turn(
+        "tr_cloud_masked",
+        "Какой баланс и какие условия по кредитной карте? Телефон для справки +7 900 111-22-33",
+    )
+    messages = [
+        {"role": "system", "content": "Оператор Ольга, технический txn_id=t_a09"},
+        {"role": "user", "content": [
+            {"type": "text", "text": "Анна, +7 900 111-22-33, new@example.ru"},
+        ]},
+        {"role": "assistant", "tool_calls": [{"function": {
+            "arguments": json.dumps({"card": "4111 1111 1111 1111", "account": "40817810000000000001"})
+        }}]},
+        {"role": "tool", "content": "Период 2026-09, сумма 590, маска •4417"},
+    ]
+    original = copy.deepcopy(messages)
+    captured = []
+
+    class Completions:
+        async def create(self, **kwargs):
+            captured.append(kwargs)
+            return {"ok": True}
+
+    class Chat:
+        completions = Completions()
+
+    class Client:
+        chat = Chat()
+
+    client = MaskedAsyncOpenAI(Client())
+    await client.chat.completions.create(messages=messages)
+
+    assert decision.track == "complex"
+    assert decision.provider_override == "cloud"
+    assert decision.routing_reason == "semantic_track"
+    assert messages == original
+    rendered = json.dumps(captured, ensure_ascii=False)
+    for value in ("Анна", "+7 900 111-22-33", "new@example.ru", "4111 1111 1111 1111", "40817810000000000001"):
+        assert value not in rendered
+    for value in ("Ольга", "txn_id=t_a09", "2026-09", "590", "•4417"):
+        assert value in rendered
+
+
 async def _safe_verdict():
     from types import SimpleNamespace
 
@@ -324,6 +408,243 @@ async def test_local_outage_during_pii_turn_escalates_without_cloud(
     assert routing[1]["trace_id"] == session.trace_id
     assert routing[1]["args"]["routing_reason"] == "pii_required"
     assert "cloud" not in providers.TRACE_PROVIDERS.values()
+
+
+@pytest.mark.anyio
+async def test_orchestrator_tracks_clarification_until_explicit_topic_change(
+    provider_pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from app import audit, cards, guardrail_client, orchestrator
+
+    providers, _ = provider_pool
+    active_contexts = []
+    original_route = providers.route_turn
+
+    async def observed_route(trace_id, message, **kwargs):
+        active_contexts.append(kwargs.get("active_operation"))
+        return await original_route(trace_id, message, **kwargs)
+
+    async def needs_value(session, message, emit):
+        return SimpleNamespace(steps=[], question="Уточните значение")
+
+    monkeypatch.setattr("inference.route_turn", observed_route)
+    monkeypatch.setattr(audit, "append", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cards, "active", lambda session: session.pending_card)
+    monkeypatch.setattr(orchestrator, "_plan_of", needs_value)
+    monkeypatch.setattr(guardrail_client, "check", lambda *args, **kwargs: _safe_verdict())
+    session = SimpleNamespace(
+        user=SimpleNamespace(sub="u_4f2a"),
+        session_id="s_clarification_lifecycle",
+        guard_state={},
+        pending_card=None,
+        active_operation=None,
+    )
+
+    await orchestrator.run_turn(session, "Обнови контактные данные", _emit)
+    assert session.active_operation is not None
+
+    await orchestrator.run_turn(session, "new@example.ru", _emit)
+    second_route = providers.TRACE_ROUTES[session.trace_id]
+    assert active_contexts[1] is session.active_operation
+    assert second_route.routing_reason == "pii_required"
+    assert second_route.provider_override == "local"
+
+    await orchestrator.run_turn(
+        session, "Какой баланс и какие условия по кредитной карте?", _emit
+    )
+    third_route = providers.TRACE_ROUTES[session.trace_id]
+    assert third_route.routing_reason == "semantic_track"
+    assert third_route.provider_override == "cloud"
+    assert session.active_operation is None
+
+
+@pytest.mark.anyio
+async def test_cancelling_clarification_restores_independent_routing(
+    provider_pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from app import audit, cards, guardrail_client, orchestrator
+
+    providers, _ = provider_pool
+    active = SimpleNamespace(action="pii_dependent", state="awaiting_value")
+
+    async def no_model(*args, **kwargs):
+        raise AssertionError("отмена не должна вызывать модель")
+
+    monkeypatch.setattr(audit, "append", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cards, "active", lambda session: None)
+    monkeypatch.setattr(orchestrator, "_plan_of", no_model)
+    monkeypatch.setattr(guardrail_client, "check", lambda *args, **kwargs: _safe_verdict())
+    session = SimpleNamespace(
+        user=SimpleNamespace(sub="u_4f2a"), session_id="s_cancel_clarification",
+        guard_state={}, pending_card=None, active_operation=active,
+    )
+
+    await orchestrator.run_turn(session, "отмена", _emit)
+
+    assert session.active_operation is None
+    assert providers.TRACE_ROUTES[session.trace_id].routing_reason == "pii_required"
+    next_route = await providers.route_turn(
+        "tr_after_cancel", "Почему списали 590 ₽ и какая комиссия?"
+    )
+    assert next_route.track == "complex"
+    assert next_route.provider_override == "cloud"
+    assert next_route.routing_reason == "semantic_track"
+
+
+@pytest.mark.anyio
+async def test_explicit_topic_preserves_live_confirmation_card(
+    provider_pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from app import audit, cards, guardrail_client, orchestrator
+
+    providers, _ = provider_pool
+    card = cards.Card(
+        pending_id="p_still_live", action="contacts_update", details={},
+        view={"что": "обновление контактных данных"},
+        session_id="s_live_card", sub="u_4f2a",
+    )
+
+    async def new_topic_plan(session, message, emit):
+        return SimpleNamespace(steps=[], question="Ответ по новой теме")
+
+    monkeypatch.setattr(audit, "append", lambda *args, **kwargs: None)
+    monkeypatch.setattr(orchestrator, "_plan_of", new_topic_plan)
+    monkeypatch.setattr(guardrail_client, "check", lambda *args, **kwargs: _safe_verdict())
+    session = SimpleNamespace(
+        user=SimpleNamespace(sub="u_4f2a"), session_id="s_live_card",
+        guard_state={}, pending_card=card, active_operation=None,
+    )
+
+    await orchestrator.run_turn(
+        session, "Какой баланс и какие условия по кредитной карте?", _emit
+    )
+
+    assert session.pending_card is card
+    assert providers.TRACE_ROUTES[session.trace_id].provider_override == "cloud"
+    followup = await providers.route_turn(
+        "tr_live_card_followup", "да", active_operation=session.pending_card
+    )
+    assert followup.routing_reason == "pii_required"
+
+
+@pytest.mark.anyio
+async def test_local_outage_on_inherited_pii_turn_degrades_without_repeating_action(
+    provider_pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from app import audit, cards, guardrail_client, orchestrator
+
+    providers, pool = provider_pool
+    pool[1].cool_down()
+    active = SimpleNamespace(action="contacts_update", state="awaiting_value")
+    calls = []
+
+    class Pool:
+        async def call(self, resource, tool, args):
+            calls.append((resource, tool, args))
+            return {"ticket_id": "t_inherited_down"}
+
+    async def local_down(*args, **kwargs):
+        raise RuntimeError("local unavailable")
+
+    monkeypatch.setattr(audit, "append", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cards, "active", lambda session: None)
+    monkeypatch.setattr(orchestrator, "_plan_of", local_down)
+    monkeypatch.setattr(guardrail_client, "check", lambda *args, **kwargs: _safe_verdict())
+    session = SimpleNamespace(
+        user=SimpleNamespace(sub="u_4f2a"), session_id="s_inherited_down",
+        guard_state={}, pending_card=None, active_operation=active, pool=Pool(),
+    )
+
+    await orchestrator.run_turn(session, "new@example.ru", _emit)
+
+    assert [call[1] for call in calls] == ["create_ticket"]
+    assert session.active_operation is None
+    assert "cloud" not in providers.TRACE_PROVIDERS.values()
+    assert providers.TRACE_ROUTES[session.trace_id].routing_reason == "pii_required"
+
+
+@pytest.mark.anyio
+async def test_pii_confirmation_uses_card_without_model_even_when_local_is_down(
+    provider_pool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+    from types import SimpleNamespace
+
+    from app import audit, cards, guardrail_client, orchestrator
+
+    providers, pool = provider_pool
+    pool[1].cool_down()
+    card = cards.Card(
+        pending_id="p_original_contact",
+        action="contacts_update",
+        details={"phone": "+7 900 111-22-33"},
+        view={"что": "обновление контактных данных"},
+        session_id="s_confirm_without_model",
+        sub="u_4f2a",
+    )
+    calls = []
+    settled = []
+
+    class Pool:
+        async def call(self, resource, tool, args):
+            calls.append((resource, tool, args))
+            return {"outcome": "updated"}
+
+    class Pep:
+        async def confirm(self, pending):
+            return SimpleNamespace(allowed=True)
+
+        async def execute(self, pending):
+            return SimpleNamespace(allowed=True)
+
+    async def execute_once(key, sub, action, call):
+        return SimpleNamespace(result=await call(), duplicate=False)
+
+    def settle(session, pending, state):
+        settled.append(state)
+        session.pending_card = None
+
+    async def no_model(*args, **kwargs):
+        raise AssertionError("подтверждение не должно вызывать модель")
+
+    monkeypatch.setattr(audit, "append", lambda *args, **kwargs: None)
+    monkeypatch.setattr(guardrail_client, "check", lambda *args, **kwargs: _safe_verdict())
+    monkeypatch.setattr(orchestrator, "pep_of", lambda session: Pep())
+    monkeypatch.setattr(orchestrator.idempotency, "execute", execute_once)
+    monkeypatch.setattr(orchestrator, "_plan_of", no_model)
+    monkeypatch.setattr(orchestrator, "run_agent", no_model)
+    monkeypatch.setattr(cards, "settle", settle)
+    session = SimpleNamespace(
+        user=SimpleNamespace(sub="u_4f2a"),
+        session_id="s_confirm_without_model",
+        guard_state={},
+        pending_card=card,
+        pool=Pool(),
+    )
+
+    await orchestrator.run_turn(session, "да", _emit)
+
+    assert settled == ["confirmed"]
+    assert [call[1] for call in calls] == ["execute_action"]
+    assert json.loads(calls[0][2]["details_json"]) == card.details
+    assert calls[0][2]["pending_id"] == "p_original_contact"
+    assert "cloud" not in providers.TRACE_PROVIDERS.values()
+
+    next_route = await providers.route_turn(
+        "tr_after_confirmed",
+        "Какой баланс и какие условия по кредитной карте?",
+        active_operation=session.pending_card,
+    )
+    assert next_route.provider_override == "cloud"
+    assert next_route.routing_reason == "semantic_track"
 
 
 @pytest.mark.anyio

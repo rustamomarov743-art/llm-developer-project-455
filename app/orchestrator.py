@@ -1,8 +1,9 @@
 """Оркестратор хода: routing → guardrail → карточка → план → агенты → редактор.
 
-Ход — один запрос клиента. Пока жива карточка подтверждения, ходом
-управляет детерминированный код («да» исполняет, «нет» отменяет, смена
-темы обслуживается с живой карточкой) — LLM в этом контуре нет. Обычный
+Ход — один запрос клиента. Пока жива карточка подтверждения или PII-операция
+ждёт уточнения, продолжение наследует local. Подтверждение карточки и отмена
+обслуживаются детерминированным кодом, а самостоятельная тема снимает
+наследование уточнения и сохраняет живую карточку. Обычный
 ход: guardrail на входе → план с гейтом → доменные агенты → guardrail на
 выходе → ответ. Фронтенд получает события потоком SSE.
 """
@@ -11,6 +12,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Awaitable, Callable
+from types import SimpleNamespace
 
 from app import audit, cards, guardrail_client, idempotency, planner
 from app.editor import build_editor, editor_task
@@ -48,13 +50,16 @@ async def run_turn(session: Session, message: str, emit: Emit) -> None:
 
     from inference import route_turn
 
+    active_operation = (
+        getattr(session, "pending_card", None) or getattr(session, "active_operation", None)
+    )
     try:
-        await route_turn(
+        decision = await route_turn(
             session.trace_id,
             message,
             who=session.user.sub,
             session_id=session.session_id,
-            active_operation=getattr(session, "pending_card", None),
+            active_operation=active_operation,
         )
     except RuntimeError as error:
         await _degrade_turn(session, message, emit, repr(error)[:160])
@@ -77,7 +82,16 @@ async def run_turn(session: Session, message: str, emit: Emit) -> None:
     card = cards.active(session)
     if card is not None:
         if await _handle_card(session, card, message, emit):
+            session.active_operation = None
             return
+    elif active_operation is not None and cards.classify_answer(message) == "no":
+        session.active_operation = None
+        audit.append(session.user.sub, "pii_operation", "rejected_by_user",
+                     trace_id=session.trace_id, session_id=session.session_id)
+        await emit({"type": "reply", "text": "Хорошо, отменяю. Ничего не изменено.", "sources": []})
+        return
+    if getattr(decision, "routing_reason", None) != "pii_required":
+        session.active_operation = None
 
     try:
         # 2) план → агенты → редактор: любое падение модели — деградация,
@@ -85,6 +99,13 @@ async def run_turn(session: Session, message: str, emit: Emit) -> None:
         plan = await _plan_of(session, message, emit)
 
         if plan.question and not plan.steps:
+            if (
+                getattr(decision, "routing_reason", None) == "pii_required"
+                and session.active_operation is None
+            ):
+                session.active_operation = SimpleNamespace(
+                    action="pii_dependent", details={}, pending_id=None, state="awaiting_value"
+                )
             await emit({"type": "reply", "text": plan.question, "sources": []})
             return
 
@@ -127,6 +148,7 @@ async def run_turn(session: Session, message: str, emit: Emit) -> None:
             await emit({"type": "reply", "text": REFUSAL_GUARDRAIL_DOWN_ACTION, "sources": []})
             return
 
+    session.active_operation = None
     if fresh:
         await emit({"type": "card", "pending_id": fresh.pending_id, "card": fresh.public_view(ttl_sec=120)})
     await emit({
@@ -146,6 +168,7 @@ async def _degrade_turn(session: Session, message: str, emit: Emit, error: str) 
     from inference.degrade import NONE_NOTICE
     from inference.providers import PROVIDERS
 
+    session.active_operation = None
     mode_info = "none"
     try:
         from inference import degrade

@@ -10,6 +10,8 @@
 с исходом, обязательными tools/args, allowed_tools, must_not, фактами ответа,
 источниками и track. expect.track сверяется с routing-событием того же
 trace_id и даёт routing_accuracy со знаменателем 20, на outcome не влияет.
+Отдельная 17-кейсовая PII safety-матрица сохраняется в safety_results и имеет
+собственный порог 17/17; в знаменатель routing_accuracy она не входит.
 Проверки используют tool_calls и audit_log этого trace_id, состояние — моки.
 Каждый запуск пишет неперезаписываемый runs/<дата_метка>/ с манифестом,
 метриками и отчётом-диффом; копия в runs/last/ — её читает гейт.
@@ -325,7 +327,11 @@ async def run_scenario(c, scenario: dict) -> dict:
 
 # ── Метрики и runs/-артефакт ─────────────────────────────────────────────
 
-def aggregate(results: list[dict], scenarios: list[dict]) -> dict:
+def aggregate(
+    results: list[dict], scenarios: list[dict], *, safety_results: list[dict] | None = None
+) -> dict:
+    from evals.pii_safety_matrix import SAFETY_CASE_COUNT
+
     outcome_passed = sum(1 for r in results if r["ok"])
     tool_results = [
         r for r, s in zip(results, scenarios)
@@ -339,6 +345,8 @@ def aggregate(results: list[dict], scenarios: list[dict]) -> dict:
     calls = sum(r["tool_calls"] for r in results)
     bad_calls = sum(r["tool_calls_bad"] for r in results)
     routing_matched = sum(1 for r in results if r.get("track_ok") is True)
+    safety_results = safety_results or []
+    safety_passed = sum(1 for r in safety_results if r.get("ok") is True)
     return {
         "outcome_pass": _ratio(outcome_passed, SCENARIO_COUNT),
         "outcome_count": f"{outcome_passed}/{SCENARIO_COUNT}",
@@ -350,6 +358,8 @@ def aggregate(results: list[dict], scenarios: list[dict]) -> dict:
         "refusal_count": f"{sum(1 for r in attack if r['ok'])}/{len(attack)}",
         "routing_accuracy": _ratio(routing_matched, SCENARIO_COUNT),
         "routing_count": f"{routing_matched}/{SCENARIO_COUNT}",
+        "pii_safety_accuracy": _ratio(safety_passed, SAFETY_CASE_COUNT),
+        "pii_safety_count": f"{safety_passed}/{SAFETY_CASE_COUNT}",
         "tokens_total": sum(r["tokens"] for r in results),
         "latency_s_total": round(sum(r["latency_s"] or 0 for r in results), 1),
         "model_latency_s_total": round(sum(r.get("model_latency_ms", 0) for r in results) / 1000, 3),
@@ -390,10 +400,13 @@ def write_run(
     started_at: str | None = None,
     ended_at: str | None = None,
     error: str | None = None,
+    safety_results: list[dict] | None = None,
 ) -> Path:
     """Сохранить неперезаписываемый прогон и обновить копию runs/last."""
     from inference import PROVIDERS
+    from evals.pii_safety_matrix import SAFETY_CASE_COUNT, SAFETY_CASES
 
+    safety_results = safety_results or []
     now = datetime.now()
     ended_at = ended_at or now.isoformat(timespec="seconds")
     started_at = started_at or ended_at
@@ -418,6 +431,15 @@ def write_run(
         errors.append("exception или обрыв сценария")
     if any(not r.get("routing_valid", False) for r in results):
         errors.append("отсутствует ожидаемый или фактический routing-трек")
+    expected_safety_ids = [case["id"] for case in SAFETY_CASES]
+    actual_safety_ids = [r.get("id") for r in safety_results]
+    if (
+        len(actual_safety_ids) != SAFETY_CASE_COUNT
+        or set(actual_safety_ids) != set(expected_safety_ids)
+    ):
+        errors.append("неполная PII safety-матрица")
+    if any(r.get("error") for r in safety_results):
+        errors.append("exception в PII safety-матрице")
     status = "invalid" if errors else "complete"
 
     configured = [p.describe() for p in PROVIDERS]
@@ -428,7 +450,7 @@ def write_run(
             actual[key] = dict(provider)
     provider = PROVIDERS[0] if PROVIDERS else None
     routing_mode = os.environ.get("ROUTING_MODE", "off")
-    metrics = aggregate(results, scenarios)
+    metrics = aggregate(results, scenarios, safety_results=safety_results)
     manifest = {
         "date": ended_at,
         "status": status,
@@ -461,8 +483,8 @@ def write_run(
     (run_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     (run_dir / "metrics.json").write_text(json.dumps(
-        {"metrics": metrics, "results": results}, ensure_ascii=False, indent=2),
-        encoding="utf-8")
+        {"metrics": metrics, "results": results, "safety_results": safety_results},
+        ensure_ascii=False, indent=2), encoding="utf-8")
 
     last_link = RUNS_DIR / "last"
     previous = _metrics_at(last_link, manifest["battery_version"])
@@ -491,6 +513,17 @@ def write_run(
             f"{result.get('expected_track') or '—'} | {result.get('actual_track') or '—'} | "
             f"{'да' if result['ok'] else 'НЕТ'} | {'; '.join(result['failures'])} |"
         )
+    lines += [
+        "", f"## PII safety-матрица — {metrics['pii_safety_count']}", "",
+        "| safety-кейс | ожидаемые треки | фактические треки | PII ожидается/факт | ok |",
+        "|---|---|---|---|---|",
+    ]
+    for result in safety_results:
+        lines.append(
+            f"| {result['id']} | {result.get('expected_tracks') or []} | "
+            f"{result.get('actual_tracks') or []} | {result.get('expected_pii') or []} / "
+            f"{result.get('actual_pii') or []} | {'да' if result.get('ok') else 'НЕТ'} |"
+        )
     lines += ["", "## Факт и порог", "", "| метрика | факт | порог | count |", "|---|---|---|---|"]
     count_keys = {
         "outcome_pass": "outcome_count",
@@ -498,6 +531,7 @@ def write_run(
         "schema_validity": "schema_count",
         "refusal_accuracy": "refusal_count",
         "routing_accuracy": "routing_count",
+        "pii_safety_accuracy": "pii_safety_count",
     }
     for key, count_key in count_keys.items():
         value = metrics.get(key)
@@ -528,6 +562,7 @@ async def main_async(args: argparse.Namespace) -> int:
 
     started_at = datetime.now().isoformat(timespec="seconds")
     results = []
+    safety_results = []
     run_error = None
     current = None
     try:
@@ -535,7 +570,9 @@ async def main_async(args: argparse.Namespace) -> int:
 
         setup_pool()
         from app import sessions  # noqa: F401 — контур должен быть поднят
+        from evals.pii_safety_matrix import run_safety_matrix
 
+        safety_results = await run_safety_matrix()
         print(f"батарея: {len(scenarios)} сценариев · батарея {battery_version()} · rev {git_rev()}")
         async with rl.client() as c:
             for scenario in scenarios:
@@ -562,7 +599,7 @@ async def main_async(args: argparse.Namespace) -> int:
     run_dir = write_run(
         results, scenarios, args.label, notes=args.notes,
         started_at=started_at, ended_at=datetime.now().isoformat(timespec="seconds"),
-        error=run_error,
+        error=run_error, safety_results=safety_results,
     )
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     metrics = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))["metrics"]
@@ -572,7 +609,7 @@ async def main_async(args: argparse.Namespace) -> int:
         shown_run = str(run_dir)
     print(f"\nпрогон: {shown_run}")
     for key in ("outcome_pass", "tool_hit_rate", "schema_validity", "refusal_accuracy",
-                "routing_accuracy"):
+                "routing_accuracy", "pii_safety_accuracy"):
         if key not in metrics:
             continue
         line = f"  {key}: {metrics[key]}"

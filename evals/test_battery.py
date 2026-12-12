@@ -159,6 +159,18 @@ def _complete_results() -> tuple[list[dict], list[dict]]:
     return results, scenarios
 
 
+def _complete_safety() -> list[dict]:
+    from evals.pii_safety_matrix import SAFETY_CASES
+
+    return [{
+        "id": case["id"], "ok": True, "failures": [],
+        "expected_tracks": [step["track"] for step in case["steps"]],
+        "actual_tracks": [step["track"] for step in case["steps"]],
+        "expected_pii": [step["pii"] for step in case["steps"]],
+        "actual_pii": [step["pii"] for step in case["steps"]],
+    } for case in SAFETY_CASES]
+
+
 def test_write_run_preserves_unique_complete_and_subset_artifacts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -179,9 +191,10 @@ def test_write_run_preserves_unique_complete_and_subset_artifacts(
     monkeypatch.setenv("ROUTING_MODE", "rule")
     results, scenarios = _complete_results()
 
-    first = run_evals.write_run(results, scenarios, "same-label")
-    second = run_evals.write_run(results, scenarios, "same-label")
-    subset = run_evals.write_run(results[:1], scenarios[:1], "subset")
+    safety = _complete_safety()
+    first = run_evals.write_run(results, scenarios, "same-label", safety_results=safety)
+    second = run_evals.write_run(results, scenarios, "same-label", safety_results=safety)
+    subset = run_evals.write_run(results[:1], scenarios[:1], "subset", safety_results=safety)
 
     assert first != second
     assert first.exists() and second.exists() and subset.exists()
@@ -254,4 +267,7 @@ def test_interrupted_full_run_is_preserved_as_invalid(
     assert manifest["status"] == "invalid"
     assert "429" in manifest["error"]
     assert (run_dir / "metrics.json").exists()
+    payload = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+    assert len(payload["safety_results"]) == 17
+    assert payload["metrics"]["pii_safety_count"] == "17/17"
     assert (run_dir / "report.md").exists()
