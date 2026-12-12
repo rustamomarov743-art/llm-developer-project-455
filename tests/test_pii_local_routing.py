@@ -648,11 +648,11 @@ async def test_pii_confirmation_uses_card_without_model_even_when_local_is_down(
 
 
 @pytest.mark.anyio
-async def test_safety_runs_before_future_prompt_classifier(
+async def test_safety_runs_before_prompt_classifier(
     provider_pool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     providers, _ = provider_pool
-    from inference import router
+    from inference import guided, router
 
     calls = []
 
@@ -660,10 +660,16 @@ async def test_safety_runs_before_future_prompt_classifier(
         calls.append("safety")
         return True
 
+    async def fake_guided(*args, **kwargs):
+        calls.append("prompt")
+        return {"track": "action"}
+
     monkeypatch.setattr(router, "requires_local", safety)
+    monkeypatch.setattr(guided, "guided_chat", fake_guided)
     monkeypatch.setenv("ROUTING_MODE", "prompt")
 
-    with pytest.raises(NotImplementedError):
-        await providers.route_turn("tr_prompt_safety", "Создай обращение оператору")
+    decision = await providers.route_turn("tr_prompt_safety", "Создай обращение оператору")
 
-    assert calls == ["safety"]
+    assert calls == ["safety", "prompt"]
+    assert decision.provider_override == "local"
+    assert decision.routing_reason == "pii_required"

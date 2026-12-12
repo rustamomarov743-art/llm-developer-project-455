@@ -93,6 +93,7 @@ def check_thresholds(
     metrics: dict = {}
     results: list = []
     safety_results: list = []
+    mode = None
 
     try:
         manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -144,6 +145,7 @@ def check_thresholds(
         errors.append("safety-матрица содержит exception или невалидную запись")
 
     actual_names: set[str] = set()
+    classifier_names: set[str] = set()
     configured_names: set[str] = set()
     if manifest:
         if manifest.get("status") != "complete":
@@ -201,6 +203,21 @@ def check_thresholds(
                 errors.append("factual provider/model/version неполны")
             if name:
                 actual_names.add(name)
+        classifier_providers = manifest.get("classifier_providers") or []
+        if mode == "prompt" and not isinstance(classifier_providers, list):
+            errors.append("classifier_providers должны быть списком")
+            classifier_providers = []
+        if mode == "prompt" and not classifier_providers:
+            errors.append("нет local classifier provider/model evidence")
+        for provider in classifier_providers:
+            if not isinstance(provider, dict):
+                errors.append("невалидная classifier provider запись")
+                continue
+            name = provider.get("provider") or provider.get("name")
+            if name != "local" or not provider.get("model") or "model_version" not in provider:
+                errors.append("prompt classifier должен иметь полное local provider/model evidence")
+            if name:
+                classifier_names.add(name)
 
     if results or manifest:
         result_ids = [r.get("id") for r in results if isinstance(r, dict)]
@@ -216,10 +233,17 @@ def check_thresholds(
                 errors.append(f"{scenario_id}: отсутствует или неверен expected track")
             if result.get("actual_track") not in VALID_TRACKS:
                 errors.append(f"{scenario_id}: отсутствует фактический routing-трек")
+            if result.get("routing_valid") is not True:
+                errors.append(f"{scenario_id}: отсутствует валидное routing-событие завершённого хода")
+            if result.get("routing_mode") != mode:
+                errors.append(f"{scenario_id}: routing mode результата не совпадает с manifest")
+            expected_classifier = "rule" if mode == "rule" or result.get("routing_fallback") else "prompt"
+            if result.get("effective_classifier") != expected_classifier:
+                errors.append(f"{scenario_id}: effective classifier не совпадает с routing evidence")
             if result.get("error"):
                 errors.append(f"{scenario_id}: exception/обрыв: {result['error']}")
             calls = result.get("actual_providers") or []
-            if result.get("llm_calls", 1) and not calls:
+            if result.get("domain_llm_calls", result.get("llm_calls", 1)) and not calls:
                 errors.append(f"{scenario_id}: нет factual model evidence по llm_calls")
             for provider in calls:
                 if not isinstance(provider, dict):
@@ -230,9 +254,21 @@ def check_thresholds(
                     errors.append(f"{scenario_id}: factual provider/model/version неполны")
                 if name:
                     actual_names.add(name)
+            classifier_calls = result.get("classifier_providers") or []
+            if mode == "prompt" and not classifier_calls:
+                errors.append(f"{scenario_id}: нет local classifier evidence в llm_calls")
+            for provider in classifier_calls:
+                if not isinstance(provider, dict):
+                    errors.append(f"{scenario_id}: невалидная classifier provider запись")
+                    continue
+                name = provider.get("provider") or provider.get("name")
+                if name != "local" or not provider.get("model") or "model_version" not in provider:
+                    errors.append(f"{scenario_id}: prompt classifier должен использовать local provider")
+                if name:
+                    classifier_names.add(name)
     if len(actual_names) > 1:
         errors.append(f"смешение провайдеров: {sorted(actual_names)}")
-    if configured_names and not actual_names <= configured_names:
+    if configured_names and not (actual_names | classifier_names) <= configured_names:
         errors.append("фактический провайдер отсутствует в configured_providers")
 
     outcome_passed = sum(1 for r in results if isinstance(r, dict) and r.get("ok") is True)

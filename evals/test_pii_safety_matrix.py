@@ -14,6 +14,34 @@ def test_rule_safety_matrix_has_17_cases_and_no_misses() -> None:
     ]
 
 
+def test_prompt_safety_matrix_has_17_cases_and_no_misses(monkeypatch) -> None:
+    from evals.pii_safety_matrix import SAFETY_CASE_COUNT, SAFETY_CASES, run_safety_matrix
+    from inference import guided
+
+    tracks = {
+        step["message"]: step["track"]
+        for case in SAFETY_CASES
+        for step in case["steps"]
+    }
+    calls = []
+
+    async def fake_guided(messages, schema, **kwargs):
+        message = messages[-1]["content"]
+        calls.append(message)
+        return {"track": tracks[message]}
+
+    monkeypatch.setenv("ROUTING_MODE", "prompt")
+    monkeypatch.setattr(guided, "guided_chat", fake_guided)
+
+    results = asyncio.run(run_safety_matrix())
+
+    assert len(results) == SAFETY_CASE_COUNT == 17
+    assert all(result["ok"] for result in results), [
+        (result["id"], result["failures"]) for result in results if not result["ok"]
+    ]
+    assert len(calls) == sum(len(case["steps"]) for case in SAFETY_CASES)
+
+
 def test_safety_metric_is_separate_from_routing_accuracy() -> None:
     from evals.pii_safety_matrix import run_safety_matrix
     from evals.run_evals import aggregate, load_scenarios
@@ -62,7 +90,8 @@ def test_run_artifacts_expose_safety_separately(monkeypatch, tmp_path) -> None:
         "model_latency_ms": 0, "tool_calls": 1, "tool_calls_bad": 0, "tool_ok": True,
         "expected_track": scenario["expect"]["track"],
         "actual_track": scenario["expect"]["track"], "track_ok": True,
-        "routing_valid": True, "routing_fallback": False, "actual_providers": [],
+        "routing_valid": True, "routing_fallback": False,
+        "routing_mode": "rule", "effective_classifier": "rule", "actual_providers": [],
     } for scenario in scenarios]
     safety = asyncio.run(run_safety_matrix())
 

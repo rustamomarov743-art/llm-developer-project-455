@@ -1,6 +1,8 @@
-"""Детерминированный выбор семантического трека без побочных эффектов."""
+"""Семантический трек: детерминированные правила и локальный prompt-classifier."""
 from __future__ import annotations
 
+import asyncio
+import os
 import re
 
 TRACKS = ("simple_read", "kb", "action", "complex")
@@ -108,6 +110,45 @@ def _requested_action(text: str) -> bool:
             continue
         return True
     return False
+
+
+class PromptClassificationError(ValueError):
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+TRACK_SCHEMA = {
+    "type": "object",
+    "properties": {"track": {"type": "string", "enum": list(TRACKS)}},
+    "required": ["track"],
+    "additionalProperties": False,
+}
+
+
+async def classify_with_model(message: str, *, trace_id: str = "") -> str:
+    from inference import guided
+
+    result = await asyncio.wait_for(
+        guided.guided_chat(
+            [
+                {
+                    "role": "system",
+                    "content": "Классифицируй запрос банковского чата в один семантический трек. Верни только JSON.",
+                },
+                {"role": "user", "content": message},
+            ],
+            TRACK_SCHEMA,
+            trace_id=trace_id,
+        ),
+        timeout=float(os.environ.get("ROUTING_PROMPT_TIMEOUT_SEC", "30")),
+    )
+    if not isinstance(result, dict) or set(result) != {"track"} or not isinstance(result["track"], str):
+        raise PromptClassificationError("invalid_schema")
+    track = result["track"]
+    if track not in TRACKS:
+        raise PromptClassificationError("unknown_track")
+    return track
 
 
 def classify(message: str) -> str:

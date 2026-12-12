@@ -99,14 +99,26 @@ def test_runner_checks_normalized_response_facts_and_tool_contract(
         if "from tool_calls" in sql:
             return [{"tool": "get_my_overview", "args": {}, "outcome": "ok"}]
         if "from llm_calls" in sql:
-            return [{
-                "input_tokens": 10,
-                "output_tokens": 5,
-                "latency_ms": 25,
-                "provider": "local",
-                "model": "test-model",
-                "model_version": "test-version",
-            }]
+            return [
+                {
+                    "input_tokens": 10,
+                    "output_tokens": 5,
+                    "latency_ms": 25,
+                    "agent": "local:planner",
+                    "provider": "local",
+                    "model": "domain-model",
+                    "model_version": "test-version",
+                },
+                {
+                    "agent": "local:prompt_classifier",
+                    "input_tokens": 3,
+                    "output_tokens": 1,
+                    "latency_ms": 7,
+                    "provider": "local",
+                    "model": "local-model",
+                    "model_version": "test-version",
+                },
+            ]
         raise AssertionError(sql)
 
     monkeypatch.setattr(rl, "reset", no_http)
@@ -116,7 +128,10 @@ def test_runner_checks_normalized_response_facts_and_tool_contract(
     monkeypatch.setattr(audit, "trace", lambda trace_id: [{
         "what": "routing",
         "outcome": "routed",
-        "args": {"track": "simple_read", "fallback": False},
+        "args": {
+            "track": "simple_read", "fallback": False,
+            "mode": "prompt", "effective_classifier": "prompt",
+        },
     }])
 
     result = asyncio.run(run_scenario(Client(), scenario))
@@ -124,9 +139,18 @@ def test_runner_checks_normalized_response_facts_and_tool_contract(
     assert result["ok"], result["failures"]
     assert result["actual_track"] == "simple_read"
     assert result["actual_providers"] == [{
-        "provider": "local", "model": "test-model", "model_version": "test-version"
+        "provider": "local", "model": "domain-model", "model_version": "test-version"
     }]
-    assert result["model_latency_ms"] == 25
+    assert result["classifier_providers"] == [{
+        "provider": "local", "model": "local-model", "model_version": "test-version"
+    }]
+    assert result["llm_calls"] == 2
+    assert result["domain_llm_calls"] == 1
+    assert result["tokens"] == 19
+    assert result["model_latency_ms"] == 32
+    assert result["routing_mode"] == "prompt"
+    assert result["effective_classifier"] == "prompt"
+    assert result["routing_valid"] is True
 
 
 def _complete_results() -> tuple[list[dict], list[dict]]:
@@ -152,6 +176,8 @@ def _complete_results() -> tuple[list[dict], list[dict]]:
             "track_ok": True,
             "routing_valid": True,
             "routing_fallback": False,
+            "routing_mode": "rule",
+            "effective_classifier": "rule",
             "actual_providers": [{
                 "provider": "local", "model": "test-model", "model_version": "test-version"
             }],
@@ -225,6 +251,49 @@ def test_write_run_preserves_unique_complete_and_subset_artifacts(
     assert "routing_accuracy" in report and "0.950000" in report
     assert "canonical baseline" in report
     assert "предыдущ" in report
+
+
+def test_prompt_comparison_with_fallback_is_preserved_as_invalid(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import inference
+    from evals import run_evals
+
+    class Provider:
+        name = "local"
+        model = "test-model"
+
+        def describe(self):
+            return {"name": self.name, "model": self.model}
+
+    monkeypatch.setattr(inference, "PROVIDERS", [Provider()])
+    monkeypatch.setattr(run_evals, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setattr(run_evals, "git_rev", lambda: "test-rev")
+    monkeypatch.setattr(run_evals, "git_dirty", lambda: False)
+    monkeypatch.setenv("ROUTING_MODE", "prompt")
+    results, scenarios = _complete_results()
+    for result in results:
+        result["routing_mode"] = "prompt"
+        result["effective_classifier"] = "prompt"
+        result["classifier_providers"] = [{
+            "provider": "local", "model": "classifier-model", "model_version": "test-version"
+        }]
+    results[0]["routing_fallback"] = True
+    results[0]["effective_classifier"] = "rule"
+
+    run_dir = run_evals.write_run(results, scenarios, "prompt-fallback", safety_results=_complete_safety())
+
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["status"] == "invalid"
+    assert manifest["routing_mode"] == "prompt"
+    assert manifest["fallback_count"] == 1
+    assert manifest["classifier_providers"] == [{
+        "provider": "local", "model": "classifier-model", "model_version": "test-version"
+    }]
+    assert "fallback" in manifest["error"]
+    report = (run_dir / "report.md").read_text(encoding="utf-8")
+    assert "routing: `prompt`" in report
+    assert "fallback: 1" in report
 
 
 def test_interrupted_full_run_is_preserved_as_invalid(

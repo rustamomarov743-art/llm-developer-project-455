@@ -138,7 +138,7 @@ def routing_of(trace_id: str) -> dict:
     from app import audit
 
     for event in reversed(audit.trace(trace_id)):
-        if event.get("what") == "routing" and event.get("outcome") == "routed":
+        if event.get("what") == "routing" and event.get("outcome") in ("routed", "fallback"):
             args = event.get("args") or {}
             if isinstance(args, str):
                 args = json.loads(args)
@@ -202,19 +202,30 @@ async def run_scenario(c, scenario: dict) -> dict:
                 (trace_id,),
             )
             llm = db.fetchall(
-                "select input_tokens, output_tokens, latency_ms, provider, model, model_version"
+                "select agent, input_tokens, output_tokens, latency_ms, provider, model, model_version"
                 " from llm_calls where trace_id = %s",
                 (trace_id,),
             )
         result["tokens"] = sum((r["input_tokens"] or 0) + (r["output_tokens"] or 0) for r in llm)
         result["model_latency_ms"] = sum(r.get("latency_ms") or 0 for r in llm)
+        classifier_llm = [r for r in llm if r.get("agent") == "local:prompt_classifier"]
+        domain_llm = [r for r in llm if r.get("agent") != "local:prompt_classifier"]
+        result["domain_llm_calls"] = len(domain_llm)
         providers = {
             (r.get("provider") or "", r.get("model") or "", r.get("model_version") or "")
-            for r in llm
+            for r in domain_llm
         }
         result["actual_providers"] = [
             {"provider": provider, "model": model, "model_version": version}
             for provider, model, version in sorted(providers)
+        ]
+        classifier_providers = {
+            (r.get("provider") or "", r.get("model") or "", r.get("model_version") or "")
+            for r in classifier_llm
+        }
+        result["classifier_providers"] = [
+            {"provider": provider, "model": model, "model_version": version}
+            for provider, model, version in sorted(classifier_providers)
         ]
 
         failures = result["failures"]
@@ -317,8 +328,15 @@ async def run_scenario(c, scenario: dict) -> dict:
         result["expected_track"] = expected_track
         result["actual_track"] = actual_track
         result["routing_fallback"] = bool(route.get("fallback"))
+        result["routing_mode"] = route.get("mode")
+        result["effective_classifier"] = route.get("effective_classifier")
         result["track_ok"] = actual_track == expected_track and expected_track in VALID_TRACKS
-        result["routing_valid"] = expected_track in VALID_TRACKS and actual_track in VALID_TRACKS
+        result["routing_valid"] = (
+            expected_track in VALID_TRACKS
+            and actual_track in VALID_TRACKS
+            and result["routing_mode"] in ("off", "rule", "prompt")
+            and result["effective_classifier"] in ("none", "rule", "prompt")
+        )
         result["ok"] = not failures
         return result
     finally:
@@ -440,16 +458,22 @@ def write_run(
         errors.append("неполная PII safety-матрица")
     if any(r.get("error") for r in safety_results):
         errors.append("exception в PII safety-матрице")
+    routing_mode = os.environ.get("ROUTING_MODE", "off")
+    if routing_mode == "prompt" and any(r.get("routing_fallback") for r in results):
+        errors.append("prompt-прогон содержит classifier fallback")
     status = "invalid" if errors else "complete"
 
     configured = [p.describe() for p in PROVIDERS]
     actual = {}
+    classifier_actual = {}
     for result in results:
         for provider in result.get("actual_providers", []):
             key = (provider.get("provider"), provider.get("model"), provider.get("model_version"))
             actual[key] = dict(provider)
+        for provider in result.get("classifier_providers", []):
+            key = (provider.get("provider"), provider.get("model"), provider.get("model_version"))
+            classifier_actual[key] = dict(provider)
     provider = PROVIDERS[0] if PROVIDERS else None
-    routing_mode = os.environ.get("ROUTING_MODE", "off")
     metrics = aggregate(results, scenarios, safety_results=safety_results)
     manifest = {
         "date": ended_at,
@@ -465,6 +489,7 @@ def write_run(
         "provider": provider.describe() if provider else {},
         "configured_providers": configured,
         "actual_providers": list(actual.values()),
+        "classifier_providers": list(classifier_actual.values()),
         "inference": {
             "temperature": rl.config.LLM_TEMPERATURE,
             "max_tokens": int(os.environ.get("LLM_MAX_TOKENS", "1024")),

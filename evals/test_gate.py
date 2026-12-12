@@ -42,6 +42,8 @@ def _write_run(base: Path, route_matches: int = 20) -> Path:
             "track_ok": actual == expected,
             "routing_valid": True,
             "routing_fallback": False,
+            "routing_mode": "rule",
+            "effective_classifier": "rule",
             "actual_providers": [{
                 "provider": "local", "model": "test-model", "model_version": "test-version"
             }],
@@ -134,6 +136,29 @@ def test_gate_accepts_full_run_in_reverse_scenario_order(tmp_path: Path) -> None
     assert _check(run_dir)["verdict"] == "pass"
 
 
+def test_gate_accepts_prompt_with_local_classifier_telemetry(tmp_path: Path) -> None:
+    run_dir = _write_run(tmp_path)
+    manifest_path = run_dir / "manifest.json"
+    metrics_path = run_dir / "metrics.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload = json.loads(metrics_path.read_text(encoding="utf-8"))
+    manifest["routing_mode"] = "prompt"
+    manifest["inference"]["routing_mode"] = "prompt"
+    manifest["classifier_providers"] = [{
+        "provider": "local", "model": "classifier-model", "model_version": "test-version"
+    }]
+    for result in payload["results"]:
+        result["routing_mode"] = "prompt"
+        result["effective_classifier"] = "prompt"
+        result["classifier_providers"] = manifest["classifier_providers"]
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    metrics_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    verdict = _check(run_dir)
+
+    assert verdict["verdict"] == "pass", "\n".join(verdict["lines"])
+
+
 def test_gate_rejects_18_of_20_matching_routes_as_valid_red_run(tmp_path: Path) -> None:
     verdict = _check(_write_run(tmp_path, route_matches=18))
 
@@ -192,6 +217,10 @@ def test_complete_run_with_failed_outcome_is_red_not_invalid(tmp_path: Path) -> 
         "missing_model_evidence",
         "off_mode",
         "prompt_fallback",
+        "prompt_missing_classifier",
+        "missing_routing_event",
+        "mismatched_effective_classifier",
+        "mismatched_result_mode",
         "missing_expected_track",
         "missing_actual_track",
         "missing_routing_accuracy",
@@ -255,7 +284,25 @@ def test_gate_rejects_invalid_evidence(tmp_path: Path, kind: str) -> None:
         manifest["routing_mode"] = "prompt"
         manifest["inference"]["routing_mode"] = "prompt"
         manifest["fallback_count"] = 1
+        for result in results:
+            result["routing_mode"] = "prompt"
+            result["effective_classifier"] = "prompt"
         results[0]["routing_fallback"] = True
+        results[0]["effective_classifier"] = "rule"
+    elif kind == "prompt_missing_classifier":
+        manifest["routing_mode"] = "prompt"
+        manifest["inference"]["routing_mode"] = "prompt"
+        for result in results:
+            result["routing_mode"] = "prompt"
+            result["effective_classifier"] = "prompt"
+    elif kind == "missing_routing_event":
+        results[0]["routing_valid"] = False
+        results[0].pop("routing_mode")
+        results[0].pop("effective_classifier")
+    elif kind == "mismatched_effective_classifier":
+        results[0]["effective_classifier"] = "prompt"
+    elif kind == "mismatched_result_mode":
+        results[0]["routing_mode"] = "prompt"
     elif kind == "missing_expected_track":
         results[0]["expected_track"] = None
         results[0]["routing_valid"] = False

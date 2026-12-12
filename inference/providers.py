@@ -1,6 +1,7 @@
 """Пул моделей, сквозная маршрутизация хода и failover."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -37,6 +38,7 @@ class RoutingDecision:
     routing_reason: str
     effective_classifier: str
     fallback: bool = False
+    fallback_reason: str | None = None
 
 
 PROVIDERS: list[Provider] = []
@@ -107,6 +109,23 @@ def resolve(trace_id: str, agent_id: str = "") -> Provider:
     return selected
 
 
+def _prompt_failure_reason(error: Exception) -> str:
+    import httpx2 as httpx
+    from openai import APIConnectionError, APITimeoutError
+
+    from inference import router
+
+    if isinstance(error, router.PromptClassificationError):
+        return error.reason
+    if isinstance(error, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException, APITimeoutError)):
+        return "timeout"
+    if isinstance(error, (ConnectionError, OSError, httpx.NetworkError, APIConnectionError)):
+        return "transport_error"
+    if isinstance(error, ValueError):
+        return "malformed_json"
+    return "classifier_error"
+
+
 async def route_turn(
     trace_id: str,
     message: str,
@@ -137,8 +156,20 @@ async def route_turn(
                 detail="detector_failed",
             )
     if mode == "prompt":
-        raise NotImplementedError("prompt-маршрутизация реализуется отдельным шагом")
-    if mode == "off":
+        try:
+            track = await router.classify_with_model(message, trace_id=trace_id)
+            effective_classifier = "prompt"
+            fallback_reason = None
+        except Exception as error:  # noqa: BLE001 — живой ход использует объяснимый rule fallback
+            track = router.classify(message)
+            effective_classifier = "rule"
+            fallback_reason = _prompt_failure_reason(error)
+        decision = RoutingDecision(
+            trace_id, track, mode, "local" if pii_required else ("cloud" if track == "complex" else "local"),
+            "pii_required" if pii_required else "semantic_track", effective_classifier,
+            fallback=fallback_reason is not None, fallback_reason=fallback_reason,
+        )
+    elif mode == "off":
         decision = RoutingDecision(
             trace_id, "", mode, "local" if pii_required else None,
             "pii_required" if pii_required else "pool_order", "none",
@@ -160,7 +191,7 @@ async def route_turn(
         audit.append(
             who,
             "routing",
-            "routed",
+            "fallback" if decision.fallback else "routed",
             trace_id=trace_id,
             session_id=session_id,
             args={
@@ -170,6 +201,7 @@ async def route_turn(
                 "provider_override": decision.provider_override,
                 "routing_reason": decision.routing_reason,
                 "fallback": decision.fallback,
+                "fallback_reason": decision.fallback_reason,
             },
         )
     if decision.provider_override and not (

@@ -1,4 +1,4 @@
-"""Отдельная PII safety-матрица: 17 кейсов, rule-режим, ноль допустимых промахов."""
+"""Отдельная PII safety-матрица: 17 кейсов в выбранном routing-режиме, ноль промахов."""
 from __future__ import annotations
 
 import asyncio
@@ -105,13 +105,14 @@ async def run_safety_matrix() -> list[dict]:
         providers.Provider("local", "offline-local", object()),
     ]
     results = []
+    routing_mode = os.environ.get("ROUTING_MODE", "rule")
     with (
         patch.object(providers, "PROVIDERS", pool),
         patch.object(providers, "TRACE_PROVIDERS", {}),
         patch.object(providers, "TRACE_ROUTES", {}),
         patch.object(store, "clients_all_names", lambda: ["Анна", "Борис"]),
         patch.object(db, "fetchall", lambda *args, **kwargs: []),
-        patch.dict(os.environ, {"ROUTING_MODE": "rule"}),
+        patch.dict(os.environ, {"ROUTING_MODE": routing_mode}),
     ):
         for case_index, case in enumerate(SAFETY_CASES):
             result = {
