@@ -195,10 +195,16 @@ def _complete_safety() -> list[dict]:
 
     return [{
         "id": case["id"], "ok": True, "failures": [],
+        "evidence": "orchestrator_runtime",
         "expected_tracks": [step["track"] for step in case["steps"]],
         "actual_tracks": [step["track"] for step in case["steps"]],
         "expected_pii": [step["pii"] for step in case["steps"]],
         "actual_pii": [step["pii"] for step in case["steps"]],
+        "runtime_steps": [{
+            "trace_id": f"tr_{case['id']}_{index}", "llm_providers": ["local"],
+            "llm_agents": ["local:планировщик"], "tools": [], "pool_calls": [],
+            "tool_outcomes": [],
+        } for index, _ in enumerate(case["steps"])],
     } for case in SAFETY_CASES]
 
 

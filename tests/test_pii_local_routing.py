@@ -155,6 +155,54 @@ async def test_active_counterparty_search_makes_name_continuation_local(provider
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("mode", ["rule", "prompt"])
+async def test_generic_counterparty_search_retains_context_for_name_followup(
+    provider_pool, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from types import SimpleNamespace
+
+    from app import audit, cards, guardrail_client, orchestrator
+    from inference import guided, router
+
+    providers, pool = provider_pool
+    monkeypatch.setenv("ROUTING_MODE", mode)
+
+    async def complex_classifier(*args, **kwargs):
+        return {"track": "complex"}
+
+    monkeypatch.setattr(router, "classify", lambda message: "complex")
+    monkeypatch.setattr(guided, "guided_chat", complex_classifier)
+    monkeypatch.setattr(audit, "append", lambda *args, **kwargs: None)
+    monkeypatch.setattr(cards, "active", lambda session: None)
+    monkeypatch.setattr(guardrail_client, "check", lambda *args, **kwargs: _safe_verdict())
+
+    async def needs_value(session, message, emit):
+        return SimpleNamespace(steps=[], question="Уточните имя контрагента")
+
+    monkeypatch.setattr(orchestrator, "_plan_of", needs_value)
+    session = SimpleNamespace(
+        user=SimpleNamespace(sub="u_4f2a"), session_id=f"s_generic_search_{mode}",
+        guard_state={}, pending_card=None, active_operation=None,
+    )
+
+    await orchestrator.run_turn(session, "Найди операции по имени", _emit)
+    first_trace = session.trace_id
+    assert session.active_operation is not None
+    assert session.active_operation.action == "transaction_search"
+
+    await orchestrator.run_turn(session, "Фёдору В.", _emit)
+    second_trace = session.trace_id
+    decision = providers.TRACE_ROUTES[second_trace]
+
+    assert second_trace != first_trace
+    assert decision.track == "complex"
+    assert decision.routing_reason == "pii_required"
+    assert decision.provider_override == "local"
+    assert providers.resolve(second_trace, "worker") is pool[1]
+    assert providers.TRACE_PROVIDERS[second_trace] == "local"
+
+
+@pytest.mark.anyio
 async def test_ambiguous_contact_update_fails_closed(provider_pool) -> None:
     providers, _ = provider_pool
 

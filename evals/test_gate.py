@@ -105,10 +105,16 @@ def _write_run(base: Path, route_matches: int = 20) -> Path:
 
     safety_results = [{
         "id": case["id"], "ok": True, "failures": [],
+        "evidence": "orchestrator_runtime",
         "expected_tracks": [step["track"] for step in case["steps"]],
         "actual_tracks": [step["track"] for step in case["steps"]],
         "expected_pii": [step["pii"] for step in case["steps"]],
         "actual_pii": [step["pii"] for step in case["steps"]],
+        "runtime_steps": [{
+            "trace_id": f"tr_{case['id']}_{index}", "llm_providers": ["local"],
+            "llm_agents": ["local:планировщик"], "tools": [], "pool_calls": [],
+            "tool_outcomes": [],
+        } for index, _ in enumerate(case["steps"])],
     } for case in SAFETY_CASES]
     (run_dir / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     (run_dir / "metrics.json").write_text(
@@ -287,6 +293,7 @@ def test_complete_run_with_failed_outcome_is_red_not_invalid(tmp_path: Path) -> 
         "missing_safety_results",
         "incomplete_safety_results",
         "missing_safety_accuracy",
+        "route_only_safety_evidence",
         "empty_tool_denominator",
         "empty_schema_denominator",
         "empty_refusal_denominator",
@@ -380,6 +387,10 @@ def test_gate_rejects_invalid_evidence(tmp_path: Path, kind: str) -> None:
         metrics["pii_safety_count"] = "16/17"
     elif kind == "missing_safety_accuracy":
         metrics.pop("pii_safety_accuracy")
+    elif kind == "route_only_safety_evidence":
+        for safety in payload["safety_results"]:
+            safety.pop("evidence")
+            safety.pop("runtime_steps")
     elif kind == "empty_tool_denominator":
         metrics["tool_hit_rate"] = None
         metrics["tool_count"] = "0/0"

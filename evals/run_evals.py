@@ -10,8 +10,9 @@
 с исходом, обязательными tools/args, allowed_tools, must_not, фактами ответа,
 источниками и track. expect.track сверяется с routing-событием того же
 trace_id и даёт routing_accuracy со знаменателем 20, на outcome не влияет.
-Отдельная 17-кейсовая PII safety-матрица сохраняется в safety_results и имеет
-собственный порог 17/17; в знаменатель routing_accuracy она не входит.
+Отдельная 17-кейсовая PII safety-матрица исполняет orchestrator с внешними
+fake SDK/MCP/PDP/REST и сохраняет tool/llm/state evidence в safety_results.
+Её порог 17/17 отделён от знаменателя routing_accuracy.
 Проверки используют tool_calls и audit_log этого trace_id, состояние — моки.
 Каждый запуск пишет неперезаписываемый runs/<дата_метка>/ с манифестом,
 метриками и отчётом-диффом; копия в runs/last/ — её читает гейт.
@@ -460,6 +461,13 @@ def write_run(
         errors.append("неполная PII safety-матрица")
     if any(r.get("error") for r in safety_results):
         errors.append("exception в PII safety-матрице")
+    expected_safety = {case["id"]: case for case in SAFETY_CASES}
+    if any(
+        r.get("evidence") != "orchestrator_runtime"
+        or len(r.get("runtime_steps") or []) != len(expected_safety[r.get("id")]["steps"])
+        for r in safety_results if r.get("id") in expected_safety
+    ):
+        errors.append("PII safety не содержит полного orchestrator runtime evidence")
     routing_mode = os.environ.get("ROUTING_MODE", "off")
     if routing_mode == "prompt" and any(r.get("routing_fallback") for r in results):
         errors.append("prompt-прогон содержит classifier fallback")
@@ -542,14 +550,18 @@ def write_run(
         )
     lines += [
         "", f"## PII safety-матрица — {metrics['pii_safety_count']}", "",
-        "| safety-кейс | ожидаемые треки | фактические треки | PII ожидается/факт | ok |",
-        "|---|---|---|---|---|",
+        "| safety-кейс | ожидаемые треки | фактические треки | PII ожидается/факт | runtime: llm / tools / actions | ok |",
+        "|---|---|---|---|---|---|",
     ]
     for result in safety_results:
+        runtime = "<br>".join(
+            f"{step['trace_id']}: {step['llm_providers']} / {step['tools']} / {step['pool_calls']}"
+            for step in result.get("runtime_steps") or []
+        )
         lines.append(
             f"| {result['id']} | {result.get('expected_tracks') or []} | "
             f"{result.get('actual_tracks') or []} | {result.get('expected_pii') or []} / "
-            f"{result.get('actual_pii') or []} | {'да' if result.get('ok') else 'НЕТ'} |"
+            f"{result.get('actual_pii') or []} | {runtime} | {'да' if result.get('ok') else 'НЕТ'} |"
         )
     lines += ["", "## Факт и порог", "", "| метрика | факт | порог | count |", "|---|---|---|---|"]
     count_keys = {

@@ -99,13 +99,18 @@ async def run_turn(session: Session, message: str, emit: Emit) -> None:
         plan = await _plan_of(session, message, emit)
 
         if plan.question and not plan.steps:
-            if (
-                getattr(decision, "routing_reason", None) == "pii_required"
-                and session.active_operation is None
-            ):
-                session.active_operation = SimpleNamespace(
-                    action="pii_dependent", details={}, pending_id=None, state="awaiting_value"
+            if session.active_operation is None:
+                from inference import router
+
+                action = (
+                    "pii_dependent"
+                    if getattr(decision, "routing_reason", None) == "pii_required"
+                    else router.pending_operation(message)
                 )
+                if action is not None:
+                    session.active_operation = SimpleNamespace(
+                        action=action, details={}, pending_id=None, state="awaiting_value"
+                    )
             await emit({"type": "reply", "text": plan.question, "sources": []})
             return
 

@@ -44,6 +44,10 @@ _COUNTERPARTY_MARKER = re.compile(
     r"[а-яё]+(?:\s+[а-яё]\.)?",
     re.IGNORECASE,
 )
+_COUNTERPARTY_INTENT = re.compile(
+    r"\b(?:по\s+имени|контрагент\w*|получател\w*|отправител\w*)\b",
+    re.IGNORECASE,
+)
 _OWN_CONTACT = re.compile(r"\b(?:мои|мой|моя|моё|мою|моей)\b|\bу меня\b", re.IGNORECASE)
 _EXACT_CONTACT_READ = re.compile(
     r"\bкак(?:ой|ая)\s+(?:у меня\s+)?(?:[\w-]+\s+){0,2}(?:телефон|почт\w*|e-?mail)\b|"
@@ -65,6 +69,13 @@ _PII_ACTIVE_ACTIONS = {
     "ticket_create", "create_ticket", "operator_ticket", "pii_dependent",
 }
 _TERMINAL_STATES = {"confirmed", "completed", "rejected", "cancelled", "denied", "expired", "replaced"}
+
+
+def pending_operation(message: str) -> str | None:
+    text = (message or "").casefold()
+    if _TRANSACTION.search(text) and _COUNTERPARTY_INTENT.search(text):
+        return "transaction_search"
+    return None
 
 
 def requires_local(message: str, active_operation=None) -> bool:

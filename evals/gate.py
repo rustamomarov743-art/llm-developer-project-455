@@ -143,6 +143,24 @@ def check_thresholds(
         errors.append("safety_results не содержат ровно 17 уникальных кейсов")
     if any(not isinstance(r, dict) or r.get("error") for r in safety_results):
         errors.append("safety-матрица содержит exception или невалидную запись")
+    expected_safety = {case["id"]: case for case in SAFETY_CASES}
+    for safety in safety_results:
+        if not isinstance(safety, dict):
+            continue
+        case = expected_safety.get(safety.get("id"), {"steps": []})
+        runtime_steps = safety.get("runtime_steps")
+        if safety.get("evidence") != "orchestrator_runtime" or not isinstance(runtime_steps, list):
+            errors.append(f"{safety.get('id')}: нет orchestrator runtime evidence")
+            continue
+        if len(runtime_steps) != len(case["steps"]):
+            errors.append(f"{safety.get('id')}: неполные runtime steps")
+        for step in runtime_steps:
+            if not isinstance(step, dict) or not step.get("trace_id") or any(
+                not isinstance(step.get(key), list)
+                for key in ("llm_providers", "tools", "pool_calls")
+            ):
+                errors.append(f"{safety.get('id')}: невалидное tool/llm evidence")
+                break
 
     actual_names: set[str] = set()
     classifier_names: set[str] = set()
