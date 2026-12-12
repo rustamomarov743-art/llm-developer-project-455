@@ -13,3 +13,5 @@ data/finetune/capture/
 data/finetune/_collected.jsonl
 data/finetune/_generated.jsonl
 data/finetune/sharegpt.json
+/.courses/
+/.project/
