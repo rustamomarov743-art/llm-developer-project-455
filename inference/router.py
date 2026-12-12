@@ -31,6 +31,61 @@ _TRANSACTION = re.compile(
 )
 _INFORMATIONAL = re.compile(r"(?:\bкак(?: мне| можно)?|\bчто будет(?:, если)?)\s*$", re.IGNORECASE)
 _NEGATION = re.compile(r"\bне(?:\s+[\w-]+){0,2}\s*$", re.IGNORECASE)
+_CONTACT = re.compile(r"\bтелефон|\bпочт|\bконтакт|\be-?mail\b", re.IGNORECASE)
+_TICKET = re.compile(r"\bобращени|\bтикет|\bоператор|\bподдержк", re.IGNORECASE)
+_COUNTERPARTY = re.compile(
+    r"\b(?:операци\w*|транзакц\w*|плат[её]ж\w*|перевод\w*|списани\w*)\s+(?:от\s+)?"
+    r"[А-ЯЁ][а-яё]+(?:\s+[А-ЯЁ]\.)?"
+)
+_COUNTERPARTY_MARKER = re.compile(
+    r"\b(?:кому|получател\w*|отправител\w*|контрагент\w*|имени)\s+"
+    r"[а-яё]+(?:\s+[а-яё]\.)?",
+    re.IGNORECASE,
+)
+_OWN_CONTACT = re.compile(r"\b(?:мои|мой|моя|моё|мою|моей)\b|\bу меня\b", re.IGNORECASE)
+_EXACT_CONTACT_READ = re.compile(
+    r"\bкак(?:ой|ая)\s+(?:у меня\s+)?(?:[\w-]+\s+){0,2}(?:телефон|почт\w*|e-?mail)\b|"
+    r"\bпокажи\s+(?:(?:мои|мой|моя|моё|мою)\s+)?(?:телефон|почт\w*|e-?mail)\b",
+    re.IGNORECASE,
+)
+_CONTINUATION = re.compile(
+    r"^\s*(?:да|ага|давай|конечно|подтверждаю|подтверди|верно|угу|продолжай|"
+    r"нет|не надо|отмена|отменить|откажись|не нужно|стоп)\s*[.!?]?\s*$",
+    re.IGNORECASE,
+)
+_EMAIL_VALUE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
+_PHONE_VALUE = re.compile(r"(?:\+?[78][\s()\-]*)?(?:\d[\s()\-]*){10}")
+
+
+def requires_local(message: str, active_operation=None) -> bool:
+    text = (message or "").casefold()
+    unquoted = _QUOTED.sub(" ", text)
+    action = (
+        active_operation.get("action") if isinstance(active_operation, dict)
+        else getattr(active_operation, "action", None)
+    )
+    state = (
+        active_operation.get("state") if isinstance(active_operation, dict)
+        else getattr(active_operation, "state", None)
+    )
+    if action == "contacts_update" and state in (None, "pending"):
+        if _CONTINUATION.fullmatch(text) or _EMAIL_VALUE.search(text) or _PHONE_VALUE.search(text):
+            return True
+    requested_action = _requested_action(unquoted)
+    if _CONTACT.search(unquoted) and requested_action:
+        return True
+    if (
+        _CONTACT.search(unquoted)
+        and (_OWN_CONTACT.search(unquoted) or _EXACT_CONTACT_READ.search(unquoted))
+        and not _ACTION.search(unquoted)
+    ):
+        return True
+    if _TICKET.search(unquoted) and requested_action:
+        return True
+    return bool(
+        _TRANSACTION.search(unquoted)
+        and (_COUNTERPARTY.search(message or "") or _COUNTERPARTY_MARKER.search(unquoted))
+    )
 
 
 def _requested_action(text: str) -> bool:

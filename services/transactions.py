@@ -48,7 +48,8 @@ def find_transactions(
 
     period — месяц «YYYY-MM» (например 2026-09); category — категория
     (Продукты, Комиссии, Подписки, Переводы…); merchant — магазин или
-    получатель; amount_min/amount_max — границы суммы; direction — in
+    получатель (поиск также по описанию операции); amount_min/amount_max —
+    границы суммы; direction — in
     (поступления) или out (списания).
     """
     sub = _subject()

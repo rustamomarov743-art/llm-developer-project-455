@@ -82,6 +82,13 @@ def resolve(trace_id: str, agent_id: str = "") -> Provider:
 
     pinned = TRACE_PROVIDERS.get(trace_id, "")
     route = TRACE_ROUTES.get(trace_id)
+    if route is not None and route.routing_reason == "pii_required":
+        local = next((p for p in PROVIDERS if p.name == "local"), None)
+        if local is None or not local.live():
+            raise RuntimeError("local provider required by pii_required is unavailable")
+        if trace_id:
+            TRACE_PROVIDERS[trace_id] = local.name
+        return local
     preferred = route.provider_override if route else None
     ordered = sorted(
         PROVIDERS,
@@ -102,6 +109,7 @@ async def route_turn(
     *,
     who: str | None = None,
     session_id: str | None = None,
+    active_operation=None,
 ) -> RoutingDecision:
     existing = TRACE_ROUTES.get(trace_id)
     if existing is not None:
@@ -110,23 +118,38 @@ async def route_turn(
     mode = os.environ.get("ROUTING_MODE", "off").strip().lower()
     if mode not in ("off", "rule", "prompt"):
         raise ValueError(f"неизвестный ROUTING_MODE: {mode}")
+
+    from inference import router
+
+    try:
+        pii_required = router.requires_local(message, active_operation)
+    except Exception:  # noqa: BLE001 — неизвестный результат safety означает обязательную локаль
+        pii_required = True
+        if who is not None:
+            from app import audit
+
+            audit.append(
+                who, "pii_safety", "error", trace_id=trace_id, session_id=session_id,
+                detail="detector_failed",
+            )
     if mode == "prompt":
         raise NotImplementedError("prompt-маршрутизация реализуется отдельным шагом")
-
     if mode == "off":
-        decision = RoutingDecision(trace_id, "", mode, None, "pool_order", "none")
+        decision = RoutingDecision(
+            trace_id, "", mode, "local" if pii_required else None,
+            "pii_required" if pii_required else "pool_order", "none",
+        )
     else:
-        from inference import router
-
         track = router.classify(message)
         if track not in router.TRACKS:
             raise ValueError(f"неизвестный семантический трек: {track}")
-        override = "cloud" if track == "complex" else "local"
-        decision = RoutingDecision(trace_id, track, mode, override, "semantic_track", "rule")
+        override = "local" if pii_required else ("cloud" if track == "complex" else "local")
+        decision = RoutingDecision(
+            trace_id, track, mode, override,
+            "pii_required" if pii_required else "semantic_track", "rule",
+        )
 
     TRACE_ROUTES[trace_id] = decision
-    if decision.provider_override:
-        resolve(trace_id, "routing")
     if who is not None:
         from app import audit
 
@@ -145,6 +168,8 @@ async def route_turn(
                 "fallback": decision.fallback,
             },
         )
+    if decision.provider_override:
+        resolve(trace_id, "routing")
     return decision
 
 
@@ -175,7 +200,11 @@ async def run(agent, run_input, *, trace_id: str = "", agent_id: str = "") -> tu
     from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
 
     selected = resolve(trace_id, agent_id)
-    candidates = [selected, *(p for p in PROVIDERS if p is not selected and p.live())]
+    route = TRACE_ROUTES.get(trace_id)
+    pii_required = route is not None and route.routing_reason == "pii_required"
+    candidates = [selected] if pii_required else [
+        selected, *(p for p in PROVIDERS if p is not selected and p.live())
+    ]
     last_error: Exception | None = None
     for provider in candidates:
         model = OpenAIChatCompletionsModel(model=provider.model, openai_client=provider.client)
@@ -189,4 +218,6 @@ async def run(agent, run_input, *, trace_id: str = "", agent_id: str = "") -> tu
                 raise
             provider.cool_down()
             last_error = error
+    if pii_required:
+        raise RuntimeError("local provider required by pii_required is unavailable") from last_error
     raise RuntimeError("все провайдеры недоступны") from last_error

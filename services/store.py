@@ -195,8 +195,8 @@ def find_transactions(
 ) -> list[dict]:
     """Поиск операций по фильтрам; все условия опциональны, кроме субъекта.
 
-    Фильтры мягкие: категория и магазин ищутся по подстроке без учёта
-    регистра, период — префиксом («2026-09» ловит весь месяц).
+    Фильтры мягкие: категория и магазин/контрагент ищутся по подстроке без
+    учёта регистра, период — префиксом («2026-09» ловит весь месяц).
     """
     where, params = ["sub = %s"], [sub]
     if period:
@@ -206,8 +206,8 @@ def find_transactions(
         where.append("category ILIKE %s")
         params.append(f"%{category}%")
     if merchant:
-        where.append("merchant ILIKE %s")
-        params.append(f"%{merchant}%")
+        where.append("(merchant ILIKE %s OR description ILIKE %s)")
+        params.extend((f"%{merchant}%", f"%{merchant}%"))
     if amount_min is not None:
         where.append("amount >= %s")
         params.append(amount_min)

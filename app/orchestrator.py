@@ -48,12 +48,17 @@ async def run_turn(session: Session, message: str, emit: Emit) -> None:
 
     from inference import route_turn
 
-    await route_turn(
-        session.trace_id,
-        message,
-        who=session.user.sub,
-        session_id=session.session_id,
-    )
+    try:
+        await route_turn(
+            session.trace_id,
+            message,
+            who=session.user.sub,
+            session_id=session.session_id,
+            active_operation=getattr(session, "pending_card", None),
+        )
+    except RuntimeError as error:
+        await _degrade_turn(session, message, emit, repr(error)[:160])
+        return
 
     # 1) вход guardrail: небезопасная реплика не доходит до LLM
     verdict = await guardrail_client.check(message, mode="input")
