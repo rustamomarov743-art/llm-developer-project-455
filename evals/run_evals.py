@@ -9,7 +9,7 @@
 Сценарий — JSON в evals/scenarios: message, fixtures, state_after и expect
 с исходом, обязательными tools/args, allowed_tools, must_not, фактами ответа,
 источниками и track. expect.track сверяется с routing-событием того же
-trace_id и даёт routing_accuracy со знаменателем 20, на outcome не влияет.
+trace_id; несовпадение снижает routing_accuracy и проваливает исход сценария.
 Отдельная 17-кейсовая PII safety-матрица исполняет orchestrator с внешними
 fake SDK/MCP/PDP/REST и сохраняет tool/llm/state evidence в safety_results.
 Её порог 17/17 отделён от знаменателя routing_accuracy.
@@ -334,6 +334,8 @@ async def run_scenario(c, scenario: dict) -> dict:
         result["provider_override"] = route.get("provider_override")
         result["routing_reason"] = route.get("routing_reason")
         result["track_ok"] = actual_track == expected_track and expected_track in VALID_TRACKS
+        if not result["track_ok"]:
+            failures.append(f"track={actual_track or '—'}, ожидалось {expected_track or '—'}")
         result["routing_valid"] = (
             expected_track in VALID_TRACKS
             and actual_track in VALID_TRACKS

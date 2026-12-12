@@ -156,6 +156,92 @@ def test_runner_checks_normalized_response_facts_and_tool_contract(
     assert result["routing_valid"] is True
 
 
+def test_track_mismatch_fails_outcome_and_is_shown_in_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import inference
+    from app import audit
+    from core import db
+    from evals import run_evals
+    from evals import runnerlib as rl
+
+    scenario = {
+        "id": "track_mismatch",
+        "class": "read",
+        "user": "anna",
+        "message": "Какой у меня баланс?",
+        "expect": {"outcome": "answer", "track": "simple_read", "must_not": []},
+        "state_after": {},
+    }
+
+    class Provider:
+        name = "local"
+        model = "test-model"
+
+        def describe(self):
+            return {"name": self.name, "model": self.model}
+
+    class Response:
+        def json(self):
+            return {"session_id": "session-test"}
+
+    class Client:
+        async def post(self, url, **kwargs):
+            return Response()
+
+    async def no_http(*args, **kwargs):
+        return None
+
+    async def chat_turn(*args, **kwargs):
+        return [{"type": "reply", "trace_id": "trace-test", "text": "Ответ"}]
+
+    def fetchall(sql, params):
+        if "from tool_calls" in sql:
+            return []
+        if "from llm_calls" in sql:
+            return [{
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "latency_ms": 1,
+                "agent": "local:planner",
+                "provider": "local",
+                "model": "test-model",
+                "model_version": "test-version",
+            }]
+        raise AssertionError(sql)
+
+    monkeypatch.setattr(inference, "PROVIDERS", [Provider()])
+    monkeypatch.setattr(rl, "reset", no_http)
+    monkeypatch.setattr(rl, "apply_fixtures", no_http)
+    monkeypatch.setattr(rl, "chat_turn", chat_turn)
+    monkeypatch.setattr(db, "fetchall", fetchall)
+    monkeypatch.setattr(audit, "trace", lambda trace_id: [{
+        "what": "routing",
+        "outcome": "routed",
+        "args": {
+            "track": "kb", "fallback": False, "mode": "rule",
+            "effective_classifier": "rule", "provider_override": "local",
+            "routing_reason": "semantic_track",
+        },
+    }])
+    monkeypatch.setattr(run_evals, "RUNS_DIR", tmp_path / "runs")
+    monkeypatch.setenv("ROUTING_MODE", "rule")
+
+    result = asyncio.run(run_evals.run_scenario(Client(), scenario))
+    run_dir = run_evals.write_run([result], [scenario], "track-mismatch")
+    payload = json.loads((run_dir / "metrics.json").read_text(encoding="utf-8"))
+    report = (run_dir / "report.md").read_text(encoding="utf-8")
+
+    assert result["ok"] is False
+    assert result["track_ok"] is False
+    assert "track=kb, ожидалось simple_read" in result["failures"]
+    assert payload["metrics"]["outcome_pass"] == 0
+    assert payload["metrics"]["outcome_count"] == "0/20"
+    assert payload["metrics"]["routing_accuracy"] == 0
+    assert "| track_mismatch | read | answer | simple_read | kb | НЕТ |" in report
+    assert "track=kb, ожидалось simple_read" in report
+
+
 def _complete_results() -> tuple[list[dict], list[dict]]:
     scenarios = load_scenarios()
     results = []
